@@ -1,0 +1,12 @@
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+
+class User(AbstractUser):
+    display_name = models.CharField(max_length=160, blank=True)
+    email = models.EmailField(unique=True)
+
+    def save(self, *args, **kwargs):
+        if not self.display_name:
+            self.display_name = self.get_full_name() or self.username
+        super().save(*args, **kwargs)
+
