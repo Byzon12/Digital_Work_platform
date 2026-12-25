@@ -19,4 +19,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/dwp-ecosystem.png
+    - assets/workplatform-hero.png
 

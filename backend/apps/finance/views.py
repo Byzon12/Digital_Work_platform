@@ -22,4 +22,6 @@ class LedgerHistoryView(generics.ListAPIView):
     serializer_class = LedgerEntrySerializer
     permission_classes = [permissions.IsAuthenticated]
     def get_queryset(self):
+        if self.request.query_params.get("scope") == "personal":
+            return LedgerEntry.objects.filter(account__user=self.request.user).select_related("transaction", "account").order_by("-created_at")
         return LedgerEntry.objects.filter(account__in=visible_accounts(self.request.user)).select_related("transaction", "account").order_by("-created_at")

@@ -2,7 +2,7 @@
 
 ## Current implementation checkpoint
 
-The starter repo now contains Django domain apps and initial migrations for accounts, organizations, marketplace, work lifecycle, and ledger; React and Flutter marketplace shells; JWT/OpenAPI setup; and Docker Compose for PostgreSQL, Redis, backend, and web. The first workflow has API coverage from listing creation and publication through application/assignment, submission, and employer review. Payment-provider movement, KYC/email verification, messaging, full admin workflows, public developer credentials, and richer employer/worker dashboards remain to be built.
+The starter repo now contains Django domain apps and initial migrations for accounts, organizations, marketplace, work lifecycle, and ledger; React and Flutter marketplace clients; JWT/OpenAPI setup; and Docker Compose for PostgreSQL, Redis, backend, and web. The first workflow has API coverage from listing creation and publication through application/assignment, submission, and employer review. Initial worker and employer overview screens now read the existing application, assignment, membership, listing, and wallet APIs. Full task execution, employer organization-scoped project management, payment-provider movement, KYC/email verification, messaging, full admin workflows, and public developer credentials remain to be built.
 
 1. Product decisions confirmed; finish requirements, threat model, data model, public API contract, and web/mobile UX flows.
 2. Build identity, profiles, organization membership, and authorization foundation.
