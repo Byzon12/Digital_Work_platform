@@ -140,7 +140,52 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     }
   }
 
+  Future<bool?> _chooseAccountType(String action) => showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+            title: Text(action == 'login' ? 'Welcome back!' : 'Join us today'),
+            content: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(action == 'login'
+                  ? 'Choose how you want to log in.'
+                  : 'Choose your account type.'),
+              const SizedBox(height: 10),
+              ListTile(
+                  leading: const Icon(Icons.person_outline, color: primaryBlue),
+                  title: Text(
+                      '${action == 'login' ? 'Log in' : 'Register'} as Jobseeker / Worker'),
+                  subtitle: const Text(
+                      'Find opportunities, complete tasks and earn money.'),
+                  onTap: () => Navigator.pop(context, false)),
+              ListTile(
+                  leading:
+                      const Icon(Icons.business_outlined, color: primaryBlue),
+                  title: Text(
+                      '${action == 'login' ? 'Log in' : 'Register'} as Employer'),
+                  subtitle: const Text('Hire talent and manage work.'),
+                  onTap: () => Navigator.pop(context, true)),
+            ]),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'))
+            ],
+          ));
+
+  Future<void> _logout() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('access');
+    await prefs.remove('refresh');
+    if (!mounted) return;
+    setState(() {
+      token = null;
+      tab = 0;
+      employerMode = false;
+    });
+  }
+
   Future<void> _login() async {
+    final employer = await _chooseAccountType('login');
+    if (employer == null || !mounted) return;
     final email = TextEditingController();
     final password = TextEditingController();
     final credentials = await showDialog<List<String>>(
@@ -184,7 +229,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('access', token!);
       await prefs.setString('refresh', body['refresh'] as String);
-      if (mounted) setState(() => tab = 1);
+      if (mounted)
+        setState(() {
+          tab = 1;
+          employerMode = employer;
+        });
       await _loadWorkspace();
     } catch (e) {
       if (mounted)
@@ -194,6 +243,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   }
 
   Future<void> _register() async {
+    final employer = await _chooseAccountType('register');
+    if (employer == null || !mounted) return;
     final name = TextEditingController();
     final username = TextEditingController();
     final email = TextEditingController();
@@ -262,7 +313,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('access', token!);
       await prefs.setString('refresh', body['refresh'] as String);
-      if (mounted) setState(() => tab = 1);
+      if (mounted)
+        setState(() {
+          tab = 1;
+          employerMode = employer;
+        });
       await _loadWorkspace();
     } catch (e) {
       if (mounted)
@@ -1251,6 +1306,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     }
                   },
                   child: Text(tab == 0 ? 'My work' : 'Explore')),
+            if (token != null)
+              IconButton(
+                  tooltip: 'Log out',
+                  onPressed: _logout,
+                  icon: const Icon(Icons.logout_outlined, size: 19)),
             const SizedBox(width: 4)
           ]),
       body: tab == 0

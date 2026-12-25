@@ -154,6 +154,9 @@ Use the same status vocabulary across web and mobile: Draft, Open, Pending, Acti
 
 ### 5.7 Authentication and profile
 
+- Log in and Sign up share one entry surface with tabs for the requested action and two account choices: Jobseeker / Worker and Employer.
+- After authentication, route the user to the selected workspace. Employer sign-up opens organization setup when the account has no employer organization yet.
+- Keep one identity for both workspaces; allow users to switch between Worker and Employer after sign-in without registering a second account.
 - Use short, focused sign-in and registration forms with clear validation and password visibility control.
 - Keep one account for worker and employer capabilities. Explain profile completion and organization creation in context.
 - Show verification state honestly; do not display a verified badge until the backend confirms verification.
