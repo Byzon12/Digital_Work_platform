@@ -1,11 +1,12 @@
 from django.db import transaction
 from rest_framework import generics, permissions
+from apps.accounts.permissions import IsEmployerAccount
 from .models import Membership, Organization
 from .serializers import MembershipSerializer, OrganizationSerializer
 
 class OrganizationListCreateView(generics.ListCreateAPIView):
     serializer_class = OrganizationSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsEmployerAccount]
     def get_queryset(self):
         return Organization.objects.filter(memberships__user=self.request.user, memberships__is_active=True).distinct()
     def perform_create(self, serializer):

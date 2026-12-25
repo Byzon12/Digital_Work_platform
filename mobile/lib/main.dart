@@ -214,7 +214,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             ));
     if (credentials == null || !mounted) return;
     try {
-      final response = await http.post(Uri.parse('$apiBase/auth/token/'),
+      final response = await http.post(Uri.parse('$apiBase/auth/${employer ? 'employer' : 'worker'}/token/'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode(
               {'username': credentials[0], 'password': credentials[1]}));
@@ -294,7 +294,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             'display_name': values[0],
             'username': values[1],
             'email': values[2],
-            'password': values[3]
+            'password': values[3],
+            'account_type': employer ? 'employer' : 'worker'
           }));
       if (response.statusCode >= 400) {
         final body = jsonDecode(response.body);
@@ -303,7 +304,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             : 'Could not create your account.';
         throw Exception(detail);
       }
-      final pair = await http.post(Uri.parse('$apiBase/auth/token/'),
+      final pair = await http.post(Uri.parse('$apiBase/auth/${employer ? 'employer' : 'worker'}/token/'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({'username': values[2], 'password': values[3]}));
       if (pair.statusCode >= 400)
@@ -434,6 +435,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       if (!mounted) return;
       setState(() {
         userId = values[0]['id'] as int?;
+        employerMode = values[0]['account_type'] == 'employer';
         applications = _results(values[1]);
         assignments = _results(values[2]);
         wallets = (values[3] as List).cast<Map<String, dynamic>>();
@@ -732,15 +734,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final openListings =
         listings.where((l) => l.status == 'open').take(3).toList();
     final isWorkerOverview = tab == 1 && !employerMode;
-    final pageTitle = tab == 2
+    final pageTitle = employerMode ? 'Employer dashboard' : tab == 2
         ? 'My tasks'
         : tab == 3
             ? 'Applications'
             : tab == 4
                 ? 'Earnings'
-                : employerMode && canManage
-                    ? 'Employer dashboard'
-                    : 'Worker dashboard';
+                : 'Worker dashboard';
     return RefreshIndicator(
         onRefresh: _loadWorkspace,
         child: ListView(
@@ -762,20 +762,6 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     icon: const Icon(Icons.account_circle_outlined,
                         color: primaryBlue))
               ]),
-              if (tab == 1)
-                Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: SegmentedButton<bool>(
-                        segments: const [
-                          ButtonSegment(value: false, label: Text('Worker')),
-                          ButtonSegment(
-                              value: true, label: Text('Employer dashboard'))
-                        ],
-                        selected: {
-                          employerMode
-                        },
-                        onSelectionChanged: (v) =>
-                            setState(() => employerMode = v.first))),
               if (isWorkerOverview) ...[
                 Card(
                     color: primaryBlue,
@@ -1277,7 +1263,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           letterSpacing: -.3))
                 ])
               : Text(
-                  employerMode && employerAccess
+                  employerMode
                       ? 'Employer · $employerSection'
                       : 'Worker dashboard',
                   style: const TextStyle(
@@ -1372,11 +1358,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                         if (token == null) {
                                           _register();
                                         } else {
-                                          setState(() {
-                                            tab = 1;
-                                            employerMode = true;
-                                          });
-                                          _loadWorkspace();
+                                          _login();
                                         }
                                       },
                                       style: OutlinedButton.styleFrom(
@@ -1603,7 +1585,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           : NavigationBar(
               selectedIndex: tab - 1,
               onDestinationSelected: (value) {
-                if (employerMode && employerAccess) {
+                if (employerMode) {
                   const sections = [
                     'Overview',
                     'Projects',
@@ -1619,7 +1601,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 }
                 _loadWorkspace();
               },
-              destinations: employerMode && employerAccess
+              destinations: employerMode
                   ? const [
                       NavigationDestination(
                           icon: Icon(Icons.dashboard_outlined),

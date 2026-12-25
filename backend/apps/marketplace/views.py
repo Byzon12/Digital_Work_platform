@@ -2,6 +2,7 @@ from rest_framework import generics, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from apps.organizations.models import Membership
+from apps.accounts.permissions import EmployerWritesOnly, IsEmployerAccount
 from .models import Category, WorkListing
 from .serializers import CategorySerializer, WorkListingSerializer
 
@@ -15,6 +16,8 @@ class ListingListCreateView(generics.ListCreateAPIView):
     search_fields = ["title", "description", "requirements", "location"]
     filterset_fields = ["category", "currency", "work_mode", "access_mode"]
     ordering_fields = ["created_at", "compensation_minor", "deadline"]
+    def get_permissions(self):
+        return [permissions.AllowAny()] if self.request.method == "GET" else [permissions.IsAuthenticated(), EmployerWritesOnly()]
     def get_queryset(self):
         qs = WorkListing.objects.select_related("organization", "category", "created_by")
         if self.request.method == "GET" and not self.request.user.is_authenticated:
@@ -28,6 +31,8 @@ class ListingListCreateView(generics.ListCreateAPIView):
 
 class ListingDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = WorkListingSerializer
+    def get_permissions(self):
+        return [permissions.AllowAny()] if self.request.method == "GET" else [permissions.IsAuthenticated(), IsEmployerAccount()]
     def get_queryset(self):
         if not self.request.user.is_authenticated:
             return WorkListing.objects.filter(status=WorkListing.Status.OPEN).select_related("organization", "category")
@@ -35,6 +40,7 @@ class ListingDetailView(generics.RetrieveUpdateAPIView):
         return WorkListing.objects.select_related("organization", "category").filter(Q(status=WorkListing.Status.OPEN) | Q(organization__memberships__user=self.request.user, organization__memberships__is_active=True)).distinct()
 
 class ListingPublishView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsEmployerAccount]
     def post(self, request, pk):
         try:
             listing = WorkListing.objects.select_related("organization", "category").get(pk=pk)

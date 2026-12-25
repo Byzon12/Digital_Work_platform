@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from apps.marketplace.models import WorkListing
 from apps.organizations.models import Membership
+from apps.accounts.permissions import EmployerWritesOnly, IsEmployerAccount, WorkerWritesOnly
 from .models import Application, Assignment, AssignmentEvent, Submission
 from .serializers import ApplicationSerializer, AssignmentEventSerializer, AssignmentSerializer, SubmissionSerializer
 
@@ -13,13 +14,14 @@ def can_manage(user, assignment):
 
 class ApplicationListCreateView(generics.ListCreateAPIView):
     serializer_class = ApplicationSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, WorkerWritesOnly]
     def get_queryset(self):
         return Application.objects.filter(Q(worker=self.request.user) | Q(listing__organization__memberships__user=self.request.user, listing__organization__memberships__is_active=True, listing__organization__memberships__role__in=[Membership.Role.OWNER, Membership.Role.MANAGER])).select_related("listing", "worker").distinct()
     def perform_create(self, serializer):
         serializer.save(worker=self.request.user)
 
 class ApplicationDecisionView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsEmployerAccount]
     def post(self, request, pk):
         try: app = Application.objects.select_related("listing").get(pk=pk)
         except Application.DoesNotExist: return Response(status=status.HTTP_404_NOT_FOUND)
@@ -41,7 +43,7 @@ class ApplicationDecisionView(APIView):
 
 class AssignmentListCreateView(generics.ListCreateAPIView):
     serializer_class = AssignmentSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, EmployerWritesOnly]
     def get_queryset(self):
         return Assignment.objects.filter(Q(worker=self.request.user) | Q(listing__organization__memberships__user=self.request.user, listing__organization__memberships__is_active=True)).select_related("listing", "worker", "assigned_by").distinct()
     def perform_create(self, serializer):
@@ -50,7 +52,7 @@ class AssignmentListCreateView(generics.ListCreateAPIView):
 
 class SubmissionListCreateView(generics.ListCreateAPIView):
     serializer_class = SubmissionSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, WorkerWritesOnly]
     def get_queryset(self):
         return Submission.objects.filter(Q(worker=self.request.user) | Q(assignment__listing__organization__memberships__user=self.request.user, assignment__listing__organization__memberships__is_active=True, assignment__listing__organization__memberships__role__in=[Membership.Role.OWNER, Membership.Role.MANAGER])).select_related("assignment", "worker").distinct()
     def perform_create(self, serializer):
@@ -63,6 +65,7 @@ class SubmissionListCreateView(generics.ListCreateAPIView):
             AssignmentEvent.objects.create(assignment=assignment, actor=self.request.user, from_status=previous, to_status=assignment.status, note="Work submitted")
 
 class AssignmentReviewView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsEmployerAccount]
     def post(self, request, pk):
         try: assignment = Assignment.objects.select_related("listing").get(pk=pk)
         except Assignment.DoesNotExist: return Response(status=404)

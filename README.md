@@ -19,6 +19,6 @@ See [`documentation/Development-Roadmap.md`](documentation/Development-Roadmap.m
 
 ## Local development
 
-Run `docker compose up --build` for local defaults. Copy `.env.example` to `.env` only if you want to override them. The API is served at `http://localhost:8000/api/v1/`; interactive API docs are at `http://localhost:8000/api/docs/`. The web client is served at `http://localhost:5173/`. To use the Flutter app, run it from `mobile/` with `flutter run`; Android emulator API access defaults to `10.0.2.2:8000`.
+Run `docker compose up --build` for local defaults. Copy `.env.example` to `.env` only if you want to override them. The API is served at `http://localhost:8000/api/v1/`; interactive API docs are at `http://localhost:8000/api/docs/`. The public/worker/employer web client is served at `http://localhost:5173/`, and the separate web-only Super Admin Portal is at `http://localhost:5174/`. See [the Super Admin Portal setup](documentation/Super-Admin-Portal.md) for staff provisioning and mandatory MFA. To use the Flutter app, run it from `mobile/` with `flutter run`; Android emulator API access defaults to `10.0.2.2:8000`.
 
-Create a local administrator after the containers are running with `docker compose exec backend python manage.py createsuperuser`. Admin is at `http://localhost:8000/admin/`.
+Create a local administrator after the containers are running with `docker compose exec backend python manage.py createsuperuser`, then follow the MFA enrollment steps in the Super Admin Portal guide. Staff administration is available only through the dedicated portal at `http://localhost:5174/`; the built-in Django admin route is disabled.

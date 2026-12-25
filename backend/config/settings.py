@@ -4,6 +4,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "unsafe-local-key-change-before-deploy")
+ADMIN_MFA_MASTER_KEY = os.getenv("ADMIN_MFA_MASTER_KEY", "")
 DEBUG = os.getenv("DJANGO_DEBUG", "0") == "1"
 if not DEBUG and (not SECRET_KEY or SECRET_KEY == "unsafe-local-key-change-before-deploy"):
     raise ImproperlyConfigured("Set DJANGO_SECRET_KEY to a secure value outside local debug mode.")
@@ -13,7 +14,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles",
     "corsheaders", "rest_framework", "django_filters", "drf_spectacular",
     "rest_framework_simplejwt.token_blacklist",
-    "apps.accounts", "apps.organizations", "apps.marketplace", "apps.work", "apps.finance",
+    "apps.accounts", "apps.organizations", "apps.marketplace", "apps.work", "apps.finance", "apps.administration",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware", "corsheaders.middleware.CorsMiddleware",

@@ -1,0 +1,236 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity, AlertCircle, ArrowDownLeft, ArrowUpRight, BarChart3, Bell, BriefcaseBusiness, Building2,
+  CheckCircle2, ChevronDown, CircleDollarSign, ClipboardCheck, ClipboardList, FileClock, Filter, Globe2,
+  LayoutDashboard, LockKeyhole, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Users,
+  UserRound, XCircle,
+} from 'lucide-react';
+
+const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
+type Admin = { id: number; username: string; display_name: string; email: string; role: string; groups: string[] };
+type Page<T> = { count: number; next: string | null; previous: string | null; results: T[] };
+type UserRow = { id: number; username: string; display_name: string; email: string; account_type: 'worker' | 'employer'; is_active: boolean; is_staff: boolean; is_superuser: boolean; date_joined: string; groups: string[] };
+type OrgRow = { id: number; name: string; country_code: string; owner: string; is_verified: boolean; created_at: string };
+type ListingRow = { id: number; title: string; organization_name: string; status: string; currency: string; compensation_minor: number; created_at: string };
+type TaskRow = { id: number; status: string; updated_at: string; listing__title: string; worker__display_name: string };
+type LedgerRow = { id: number; reference: string; kind: string; currency: string; memo: string; owner: string; debit_minor: number; credit_minor: number; created_at: string };
+type AuditRow = { id: number; actor_name: string; action: string; target_type: string; target_id: string; reason: string; created_at: string };
+type Overview = { totals: Record<string, number>; platform_fees: Record<string, number>; growth_30d: { date: string; workers: number; employers: number }[]; jobs_30d: { day: string; total: number }[]; attention: Record<string, number>; telemetry: { available: boolean; message: string } };
+type Health = { services: { name: string; status: string; latency_ms: number | null }[]; client_telemetry: string; checked_at: string };
+
+async function request<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set('Content-Type', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await fetch(`${API}/admin${path}`, { ...init, headers });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const detail = body.detail ?? Object.values(body).flat().join(' ') ?? 'Request failed.';
+    throw new Error(String(detail));
+  }
+  return response.json() as Promise<T>;
+}
+const navGroups = [
+  { title: 'Overview', items: [{ label: 'Dashboard', icon: LayoutDashboard }, { label: 'Analytics', icon: BarChart3 }, { label: 'Live monitoring', icon: Activity }] },
+  { title: 'Management', items: [{ label: 'Workers', icon: UserRound }, { label: 'Employers', icon: Building2 }, { label: 'Jobs & projects', icon: BriefcaseBusiness }, { label: 'Tasks', icon: ClipboardList }, { label: 'Quality assurance', icon: ClipboardCheck }] },
+  { title: 'Finance', items: [{ label: 'Transactions', icon: ArrowDownLeft }, { label: 'Withdrawals', icon: ArrowUpRight }, { label: 'Revenue', icon: CircleDollarSign }] },
+  { title: 'System', items: [{ label: 'Disputes', icon: AlertCircle }, { label: 'Announcements', icon: Bell }, { label: 'System health', icon: Activity }, { label: 'Security', icon: Shield }, { label: 'Audit logs', icon: FileClock }, { label: 'Settings', icon: Settings }] },
+];
+
+function fmtNumber(value: number) { return new Intl.NumberFormat('en').format(value); }
+function fmtDate(value: string) { return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); }
+function money(minor: number, currency: string) {
+  const digits = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  return new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: digits }).format(minor / 10 ** digits);
+}
+
+export default function App() {
+  const [token, setToken] = useState(sessionStorage.getItem('dwp.admin.access'));
+  const [admin, setAdmin] = useState<Admin | null>(null);
+  const [page, setPage] = useState('Dashboard');
+  const [error, setError] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+
+  useEffect(() => {
+    if (!token) return;
+    request<Admin>('/me/', token).then(setAdmin).catch(() => {
+      sessionStorage.removeItem('dwp.admin.access'); setToken(null); setAdmin(null);
+    });
+  }, [token]);
+
+  function logout() {
+    sessionStorage.removeItem('dwp.admin.access'); setToken(null); setAdmin(null); setPage('Dashboard');
+  }
+
+  if (!token || !admin) return <Login busy={loginBusy} setBusy={setLoginBusy} onSuccess={(access, profile) => {
+    sessionStorage.setItem('dwp.admin.access', access); setToken(access); setAdmin(profile); setError('');
+  }} />;
+
+  function navigate(label: string) { setPage(label); setQuery(''); setSearch(''); setMenuOpen(false); }
+  const selectedGroup = navGroups.flatMap(group => group.items).find(item => item.label === page);
+  return <div className="admin-app">
+    <aside className={`admin-sidebar ${menuOpen ? 'open' : ''}`}>
+      <div className="admin-brand"><span className="brand-glyph"><Sparkles size={19}/></span><span>WorkPlatform<small>SUPER ADMIN</small></span><button className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><XCircle size={19}/></button></div>
+      <div className="sidebar-search"><Search size={16}/><input placeholder="Search modules" value={search} onChange={event => setSearch(event.target.value)}/><kbd>/</kbd></div>
+      <nav>{navGroups.map(group => {
+        const items = group.items.filter(item => item.label.toLowerCase().includes(search.toLowerCase()));
+        if (!items.length) return null;
+        return <div className="nav-group" key={group.title}><div className="nav-caption">{group.title}</div>{items.map(({ label, icon: Icon }) => <button key={label} className={page === label ? 'nav-active' : ''} onClick={() => navigate(label)}><Icon size={16}/><span>{label}</span>{label === 'Dashboard' && <span className="nav-dot"/>}</button>)}</div>;
+      })}</nav>
+      <div className="sidebar-bottom"><div className="secure-label"><ShieldCheck size={16}/><span><b>Admin session</b><small>Protected workspace</small></span><span className="online-dot"/></div><button className="logout-button" onClick={logout}><LogOut size={16}/> Sign out</button></div>
+    </aside>
+    {menuOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setMenuOpen(false)}/>}
+    <main className="admin-main">
+      <header className="admin-topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><div className="breadcrumbs"><span>Admin</span><b>/</b><strong>{page}</strong></div><div className="topbar-right"><span className="system-state"><i/> All systems operational</span><button className="top-icon" aria-label="Notifications"><Bell size={17}/><i/></button><button className="admin-profile"><span className="profile-avatar">{admin.display_name.slice(0, 1).toUpperCase()}</span><span><b>{admin.display_name}</b><small>{admin.role.replace('_', ' ')}</small></span><ChevronDown size={15}/></button></div></header>
+      {error && <div className="global-error"><AlertCircle size={17}/>{error}<button onClick={() => setError('')}><XCircle size={15}/></button></div>}
+      {page === 'Dashboard' && <Dashboard token={token} setPage={navigate} setError={setError}/>}
+      {page === 'Analytics' && <Dashboard token={token} setPage={navigate} setError={setError} analytics/>}
+      {page === 'Live monitoring' && <HealthPage token={token} live setError={setError}/>}
+      {page === 'System health' && <HealthPage token={token} setError={setError}/>}
+      {page === 'Workers' && <UsersPage token={token} role="worker" setError={setError}/>}
+      {page === 'Employers' && <OrganizationsPage token={token} setError={setError}/>}
+      {page === 'Jobs & projects' && <ListingsPage token={token} setError={setError}/>}
+      {page === 'Tasks' && <TasksPage token={token} setError={setError}/>}
+      {page === 'Quality assurance' && <TasksPage token={token} setError={setError} quality/>}
+      {page === 'Transactions' && <TransactionsPage token={token} setError={setError}/>}
+      {page === 'Revenue' && <TransactionsPage token={token} setError={setError} revenue/>}
+      {(page === 'Withdrawals' || page === 'Disputes' || page === 'Announcements' || page === 'Security' || page === 'Settings') && <RoadmapPage page={page} />}
+      {page === 'Audit logs' && <AuditPage token={token} setError={setError}/>}
+    </main>
+  </div>;
+}
+
+function Login({ onSuccess, busy, setBusy }: { onSuccess: (token: string, admin: Admin) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
+  const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [otp, setOtp] = useState(''); const [error, setError] = useState('');
+  async function submit(event: React.FormEvent) {
+    event.preventDefault(); setBusy(true); setError('');
+    try {
+      const pair = await request<{ access: string }>('/auth/token/', undefined, { method: 'POST', body: JSON.stringify({ username: email, password, otp }) });
+      const profile = await request<Admin>('/me/', pair.access);
+      onSuccess(pair.access, profile);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Secure sign in failed.'); }
+    finally { setBusy(false); }
+  }
+  return <main className="login-screen"><section className="login-card"><div className="login-logo"><span className="brand-glyph"><Sparkles size={19}/></span><span>WorkPlatform<small>SUPER ADMIN</small></span></div><div className="login-lock"><LockKeyhole size={20}/><span>Authorized personnel only</span></div><h1>Admin sign in</h1><p>Use your provisioned administrator account and MFA code.</p><form onSubmit={submit}><label>Administrative email or username<input autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="admin@example.com"/></label><label>Password<input autoComplete="current-password" required type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password"/></label><label>Authenticator code<input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit MFA code"/></label>{error && <div className="login-error"><AlertCircle size={15}/>{error}</div>}<button disabled={busy}>{busy ? 'Verifying…' : 'Secure sign in'} <span>→</span></button></form><div className="mfa-note"><ShieldCheck size={16}/><span><b>Multi-factor authentication required</b><small>Admin access is audited and limited to provisioned staff.</small></span></div></section><div className="login-decoration"><div className="decor-orbit orbit-one"/><div className="decor-orbit orbit-two"/><div className="decor-core"><Shield size={45}/></div><span>PLATFORM OPERATIONS</span></div></main>;
+}
+
+function PageHeading({ eyebrow, title, description, action }: { eyebrow?: string; title: string; description?: string; action?: React.ReactNode }) {
+  return <div className="page-heading"><div>{eyebrow && <div className="page-eyebrow">{eyebrow}</div>}<h1>{title}</h1>{description && <p>{description}</p>}</div>{action}</div>;
+}
+function Panel({ title, subtitle, action, children, className = '' }: { title: string; subtitle?: string; action?: React.ReactNode; children: React.ReactNode; className?: string }) {
+  return <section className={`panel ${className}`}><header className="panel-heading"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</header>{children}</section>;
+}
+function EmptyState({ title, body }: { title: string; body: string }) { return <div className="empty-state"><div><Activity size={18}/></div><b>{title}</b><p>{body}</p></div>; }
+function useLoad<T>(token: string, path: string) {
+  const [data, setData] = useState<T | null>(null); const [loading, setLoading] = useState(true); const [error, setError] = useState('');
+  useEffect(() => { let alive = true; setLoading(true); request<T>(path, token).then(value => { if (alive) setData(value); }).catch(err => { if (alive) setError(err.message); }).finally(() => { if (alive) setLoading(false); }); return () => { alive = false; }; }, [path, token]);
+  return { data, loading, error };
+}
+
+function Dashboard({ token, setPage, setError, analytics = false }: { token: string; setPage: (page: string) => void; setError: (message: string) => void; analytics?: boolean }) {
+  const result = useLoad<Overview>(token, '/overview/');
+  useEffect(() => { if (result.error) setError(result.error); }, [result.error, setError]);
+  const data = result.data;
+  const cards = data ? [
+    { title: 'Total users', value: fmtNumber(data.totals.users), detail: `${fmtNumber(data.totals.workers)} workers · ${fmtNumber(data.totals.employers)} employers`, icon: Users, tone: 'blue' },
+    { title: 'Active employers', value: fmtNumber(data.totals.employers), detail: `${fmtNumber(data.totals.organizations)} organizations`, icon: Building2, tone: 'violet' },
+    { title: 'Active jobs', value: fmtNumber(data.totals.active_jobs), detail: `${fmtNumber(data.totals.active_assignments)} active assignments`, icon: BriefcaseBusiness, tone: 'cyan' },
+    { title: 'Platform fees', value: Object.entries(data.platform_fees).map(([currency, value]) => money(value, currency)).join(' · ') || '—', detail: 'Recorded fee ledger credits', icon: CircleDollarSign, tone: 'green' },
+  ] : [];
+  return <div className="page-content"><PageHeading eyebrow="PLATFORM OVERVIEW" title={analytics ? 'Analytics' : 'Dashboard'} description={analytics ? 'Actual account and work activity from the last 30 days.' : 'Central operations view for users, work, finance and platform activity.'} action={<select className="range-select" defaultValue="30 days"><option>30 days</option><option disabled>90 days · coming later</option></select>}/>
+    {result.loading ? <div className="loading-card">Loading platform data…</div> : data && <>
+      <div className="stat-grid">{cards.map(card => <article className="stat-card" key={card.title}><div className={`stat-icon ${card.tone}`}><card.icon size={18}/></div><span>{card.title}</span><b>{card.value}</b><small>{card.detail}</small></article>)}</div>
+      <div className="dashboard-grid"><Panel title={analytics ? 'Account growth' : 'Platform growth'} subtitle="New worker and employer accounts · last 30 days" className="growth-panel"><GrowthChart data={data.growth_30d}/><div className="chart-legend"><span><i className="worker-legend"/>Workers</span><span><i className="employer-legend"/>Employers</span><small>Daily registrations</small></div></Panel>
+        <Panel title="Requires attention" subtitle="Live counts from current platform records"><div className="attention-list"><Attention label="Unverified organizations" value={data.attention.unverified_organizations} icon={Building2} onClick={() => setPage('Employers')}/><Attention label="Pending applications" value={data.attention.pending_applications} icon={FileClock} onClick={() => setPage('Tasks')}/><Attention label="Submitted work" value={data.attention.submitted_work} icon={ClipboardCheck} onClick={() => setPage('Quality assurance')}/></div><div className="attention-foot"><ShieldCheck size={15}/> Administrative actions are recorded in the audit log.</div></Panel>
+      </div>
+      <div className="dashboard-grid lower-grid"><Panel title="Recent jobs" subtitle="New listings across the platform" action={<button className="text-link" onClick={() => setPage('Jobs & projects')}>View all →</button>}><MiniJobChart data={data.jobs_30d}/></Panel><Panel title="Application activity" subtitle="Client session instrumentation"><div className="telemetry-callout"><div><Activity size={17}/></div><b>Telemetry is not connected</b><p>{data.telemetry.message}</p><button className="text-link" onClick={() => setPage('System health')}>View system health →</button></div></Panel></div>
+    </>}
+  </div>;
+}
+function Attention({ label, value, icon: Icon, onClick }: { label: string; value: number; icon: typeof Users; onClick: () => void }) { return <button className="attention-row" onClick={onClick}><span><Icon size={16}/></span><b>{label}</b><strong>{fmtNumber(value)}</strong><span className="attention-arrow">›</span></button>; }
+function GrowthChart({ data }: { data: Overview['growth_30d'] }) {
+  const points = useMemo(() => { let workers = 0; let employers = 0; return data.map((day, index) => { workers += day.workers; employers += day.employers; return { x: 38 + index * (520 / Math.max(1, data.length - 1)), workers, employers }; }); }, [data]);
+  const max = Math.max(1, ...points.map(point => point.workers + point.employers));
+  const line = (key: 'workers' | 'employers') => points.map(point => `${point.x},${150 - point[key] / max * 132}`).join(' ');
+  return <div className="growth-chart"><svg viewBox="0 0 580 176" preserveAspectRatio="none" role="img" aria-label="Daily user registrations over the last 30 days"><path className="gridline" d="M38 18H558 M38 62H558 M38 106H558 M38 150H558"/><text x="3" y="21">Max</text><text x="12" y="65">2/3</text><text x="12" y="109">1/3</text><text x="28" y="153">0</text><polyline className="growth-workers" points={line('workers')}/><polyline className="growth-employers" points={line('employers')}/><text x="38" y="171">Day 1</text><text x="287" y="171">Day 15</text><text x="530" y="171">Day 30</text></svg></div>;
+}
+function MiniJobChart({ data }: { data: Overview['jobs_30d'] }) {
+  const max = Math.max(1, ...data.map(item => item.total));
+  return data.length ? <div className="mini-bars">{data.slice(-14).map(item => <div key={item.day} title={`${item.day}: ${item.total} new jobs`}><i style={{ height: `${Math.max(5, item.total / max * 100)}%` }}/></div>)}</div> : <EmptyState title="No recent listings" body="New job and project postings will appear here."/>;
+}
+
+function usePage<T>(token: string, path: string) {
+  const [data, setData] = useState<Page<T> | null>(null); const [loading, setLoading] = useState(true); const [error, setError] = useState('');
+  useEffect(() => { let active = true; setLoading(true); request<Page<T>>(path, token).then(value => { if (active) setData(value); }).catch(err => { if (active) setError(err.message); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, [token, path]);
+  return { data, loading, error };
+}
+function useAction(token: string, setError: (message: string) => void) {
+  const [busy, setBusy] = useState<string | null>(null); const [notice, setNotice] = useState('');
+  async function act(path: string, action: string) {
+    if (!window.confirm(`Confirm ${action.replace('_', ' ')}?`)) return;
+    const reason = window.prompt('Enter the administrative reason for this action:')?.trim();
+    if (!reason) return;
+    setBusy(path);
+    try { await request(path, token, { method: 'POST', body: JSON.stringify({ action, reason }) }); setNotice(`Action recorded: ${action.replace('_', ' ')}.`); window.setTimeout(() => setNotice(''), 3500); }
+    catch (error) { setError(error instanceof Error ? error.message : 'The action failed.'); }
+    finally { setBusy(null); }
+  }
+  return { act, busy, notice };
+}
+function DataTable({ headers, children, empty, loading }: { headers: string[]; children: React.ReactNode; empty: boolean; loading: boolean }) {
+  return <div className="table-wrap">{loading ? <div className="loading-card">Loading records…</div> : empty ? <EmptyState title="No records found" body="Try a different search or filter. When matching platform records exist, they will appear here."/> : <table><thead><tr>{headers.map(header => <th key={header}>{header}</th>)}</tr></thead><tbody>{children}</tbody></table>}</div>;
+}
+function TableTools({ search, setSearch, placeholder, filter, setFilter, options }: { search: string; setSearch: (value: string) => void; placeholder: string; filter?: string; setFilter?: (value: string) => void; options?: string[] }) {
+  return <div className="table-tools"><label><Search size={15}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder={placeholder}/></label>{setFilter && <div className="filter-select"><Filter size={14}/><select value={filter} onChange={event => setFilter(event.target.value)}>{options?.map(option => <option key={option} value={option}>{option === 'all' ? 'All statuses' : option}</option>)}</select></div>}</div>;
+}
+function UsersPage({ token, role, setError }: { token: string; role: 'worker' | 'employer'; setError: (message: string) => void }) {
+  const [search, setSearch] = useState(''); const path = `/users/?role=${role}&search=${encodeURIComponent(search)}`;
+  const { data, loading, error } = usePage<UserRow>(token, path); const action = useAction(token, setError);
+  useEffect(() => { if (error) setError(error); }, [error, setError]);
+  const title = role === 'worker' ? 'Workers' : 'Employers';
+  return <div className="page-content"><PageHeading eyebrow="USER MANAGEMENT" title={title} description="Search accounts and review their current access status."/><Panel title={`${title} directory`} subtitle={`${data?.count ?? '—'} platform accounts`}><TableTools search={search} setSearch={setSearch} placeholder={`Search ${title.toLowerCase()} by name or email`}/><DataTable headers={["Account", "Email", "Status", "Joined", "Actions"]} loading={loading} empty={!data?.results.length}>{data?.results.map(user => <tr key={user.id}><td><div className="table-person"><span className="small-avatar">{(user.display_name || user.username).slice(0, 1).toUpperCase()}</span><span><b>{user.display_name || user.username}</b><small>@{user.username}</small></span></div></td><td>{user.email}</td><td><Status value={user.is_active ? 'Active' : 'Suspended'}/></td><td>{fmtDate(user.date_joined)}</td><td><button disabled={action.busy === `/users/${user.id}/action/`} className={`action-link ${user.is_active ? 'danger' : ''}`} onClick={() => void action.act(`/users/${user.id}/action/`, user.is_active ? 'suspend' : 'reactivate')}>{user.is_active ? 'Suspend' : 'Reactivate'}</button></td></tr>)}</DataTable>{action.notice && <div className="table-notice"><CheckCircle2 size={15}/>{action.notice} Refresh this page to load updated values.</div>}</Panel></div>;
+}
+function OrganizationsPage({ token, setError }: { token: string; setError: (message: string) => void }) {
+  const [search, setSearch] = useState(''); const { data, loading, error } = usePage<OrgRow>(token, `/organizations/?search=${encodeURIComponent(search)}`); const action = useAction(token, setError);
+  useEffect(() => { if (error) setError(error); }, [error, setError]);
+  return <div className="page-content"><PageHeading eyebrow="EMPLOYER MANAGEMENT" title="Employers" description="Organization directory and verification oversight."/><Panel title="Organizations" subtitle={`${data?.count ?? '—'} organizations`}><TableTools search={search} setSearch={setSearch} placeholder="Search organizations"/><DataTable headers={["Organization", "Owner", "Region", "Verification", "Created", "Action"]} loading={loading} empty={!data?.results.length}>{data?.results.map(org => <tr key={org.id}><td><b>{org.name}</b><small className="cell-sub">Organization #{org.id}</small></td><td>{org.owner || '—'}</td><td>{org.country_code}</td><td><Status value={org.is_verified ? 'Verified' : 'Pending'}/></td><td>{fmtDate(org.created_at)}</td><td><button className="action-link" disabled={action.busy === `/organizations/${org.id}/action/`} onClick={() => void action.act(`/organizations/${org.id}/action/`, org.is_verified ? 'unverify' : 'verify')}>{org.is_verified ? 'Remove verification' : 'Verify'}</button></td></tr>)}</DataTable>{action.notice && <div className="table-notice"><CheckCircle2 size={15}/>{action.notice} Refresh this page to load updated values.</div>}</Panel></div>;
+}
+function ListingsPage({ token, setError }: { token: string; setError: (message: string) => void }) {
+  const [search, setSearch] = useState(''); const [filter, setFilter] = useState('all');
+  const path = `/listings/?search=${encodeURIComponent(search)}${filter === 'all' ? '' : `&status=${filter}`}`;
+  const { data, loading, error } = usePage<ListingRow>(token, path); const action = useAction(token, setError);
+  useEffect(() => { if (error) setError(error); }, [error, setError]);
+  return <div className="page-content"><PageHeading eyebrow="WORK MODERATION" title="Jobs & projects" description="Review platform listings and apply reasoned moderation actions."/><Panel title="All listings" subtitle={`${data?.count ?? '—'} listings`}><TableTools search={search} setSearch={setSearch} placeholder="Search jobs or organizations" filter={filter} setFilter={setFilter} options={["all", "draft", "open", "paused", "closed"]}/><DataTable headers={["Listing", "Employer", "Budget", "Status", "Created", "Actions"]} loading={loading} empty={!data?.results.length}>{data?.results.map(item => { const actionName = item.status === 'open' ? 'pause' : item.status === 'paused' ? 'reopen' : 'reopen'; return <tr key={item.id}><td><b>{item.title}</b><small className="cell-sub">Listing #{item.id}</small></td><td>{item.organization_name}</td><td>{money(item.compensation_minor, item.currency)}</td><td><Status value={item.status}/></td><td>{fmtDate(item.created_at)}</td><td><div className="row-actions"><button className="action-link" disabled={action.busy === `/listings/${item.id}/action/`} onClick={() => void action.act(`/listings/${item.id}/action/`, actionName)}>{actionName === 'pause' ? 'Pause' : 'Reopen'}</button>{item.status !== 'closed' && <button className="action-link danger" disabled={action.busy === `/listings/${item.id}/action/`} onClick={() => void action.act(`/listings/${item.id}/action/`, 'close')}>Close</button>}</div></td></tr>; })}</DataTable>{action.notice && <div className="table-notice"><CheckCircle2 size={15}/>{action.notice} Refresh this page to load updated values.</div>}</Panel></div>;
+}
+function TasksPage({ token, setError, quality = false }: { token: string; setError: (message: string) => void; quality?: boolean }) {
+  const { data, loading, error } = useLoad<{ results: TaskRow[] }>(token, '/tasks/'); useEffect(() => { if (error) setError(error); }, [error, setError]);
+  const rows = (data?.results ?? []).filter(task => !quality || ['submitted', 'revision', 'disputed'].includes(task.status));
+  return <div className="page-content"><PageHeading eyebrow={quality ? 'QUALITY & REVIEW' : 'WORK MANAGEMENT'} title={quality ? 'Quality assurance' : 'Tasks'} description={quality ? 'Submitted, disputed and revision work needs human review.' : 'Assignment progress and review state across the platform.'}/><Panel title={quality ? 'Review queue' : 'Assignments'} subtitle={`${rows.length} records in the current result set`}><DataTable headers={["Work", "Worker", "Status", "Updated"]} loading={loading} empty={!rows.length}>{rows.map(task => <tr key={task.id}><td><b>{task.listing__title}</b><small className="cell-sub">Assignment #{task.id}</small></td><td>{task.worker__display_name || 'Worker'}</td><td><Status value={task.status}/></td><td>{fmtDate(task.updated_at)}</td></tr>)}</DataTable></Panel></div>;
+}
+function TransactionsPage({ token, setError, revenue = false }: { token: string; setError: (message: string) => void; revenue?: boolean }) {
+  const path = revenue ? '/transactions/?transaction__kind=platform_fee' : '/transactions/'; const { data, loading, error } = usePage<LedgerRow>(token, path); useEffect(() => { if (error) setError(error); }, [error, setError]);
+  return <div className="page-content"><PageHeading eyebrow="FINANCE OVERSIGHT" title={revenue ? 'Revenue' : 'Transactions'} description={revenue ? 'Platform fee credits recorded in the immutable ledger.' : 'Read-only ledger history. Corrections use compensating entries; balances are never silently edited.'}/><Panel title={revenue ? 'Platform fee entries' : 'Ledger transactions'} subtitle={`${data?.count ?? '—'} ledger entries`}><DataTable headers={["Reference", "Type", "Account", "Memo", "Debit", "Credit", "Date"]} loading={loading} empty={!data?.results.length}>{data?.results.map(row => <tr key={row.id}><td><code>{row.reference}</code></td><td><Status value={row.kind.replace('_', ' ')}/></td><td>{row.owner || '—'}</td><td>{row.memo || '—'}</td><td>{row.debit_minor ? money(row.debit_minor, row.currency) : '—'}</td><td>{row.credit_minor ? money(row.credit_minor, row.currency) : '—'}</td><td>{fmtDate(row.created_at)}</td></tr>)}</DataTable></Panel></div>;
+}
+function AuditPage({ token, setError }: { token: string; setError: (message: string) => void }) {
+  const [search, setSearch] = useState(''); const { data, loading, error } = usePage<AuditRow>(token, `/audit-logs/?search=${encodeURIComponent(search)}`); useEffect(() => { if (error) setError(error); }, [error, setError]);
+  return <div className="page-content"><PageHeading eyebrow="GOVERNANCE" title="Audit logs" description="Append-only records of administrative interventions."/><Panel title="Administrative activity" subtitle={`${data?.count ?? '—'} audit events`}><TableTools search={search} setSearch={setSearch} placeholder="Search action, actor or reason"/><DataTable headers={["Administrator", "Action", "Target", "Reason", "Timestamp"]} loading={loading} empty={!data?.results.length}>{data?.results.map(row => <tr key={row.id}><td>{row.actor_name}</td><td><b>{row.action}</b></td><td>{row.target_type} #{row.target_id}</td><td>{row.reason || '—'}</td><td>{new Date(row.created_at).toLocaleString()}</td></tr>)}</DataTable></Panel></div>;
+}
+function HealthPage({ token, setError, live = false }: { token: string; setError: (message: string) => void; live?: boolean }) {
+  const { data, loading, error } = useLoad<Health>(token, '/system-health/'); useEffect(() => { if (error) setError(error); }, [error, setError]);
+  return <div className="page-content"><PageHeading eyebrow="PLATFORM RELIABILITY" title={live ? 'Live monitoring' : 'System health'} description="Current backend dependency checks and available application telemetry." action={<button className="refresh-button" onClick={() => window.location.reload()}><Activity size={15}/> Refresh</button>}/><div className="health-grid">{loading ? <div className="loading-card">Checking platform services…</div> : data?.services.map(service => <article className="health-card" key={service.name}><div><span className={`health-indicator ${service.status}`}/><b>{service.name}</b></div><Status value={service.status}/><small>{service.latency_ms == null ? 'No latency sample' : `${service.latency_ms} ms current check`}</small></article>)}</div><Panel title="Client application telemetry" subtitle="Worker and employer web/mobile clients"><EmptyState title="Instrumentation not connected" body="Crash reports, active sessions, app version, uptime windows and request latency are not stored by the current platform. The blueprint’s monitoring cards stay unpopulated until telemetry is configured."/></Panel>{data && <p className="checked-at">Service checks ran {new Date(data.checked_at).toLocaleString()} · client telemetry: {data.client_telemetry}</p>}</div>;
+}
+function RoadmapPage({ page }: { page: string }) {
+  const details: Record<string, [string, string]> = {
+    Withdrawals: ['No withdrawal request workflow yet', 'The current finance app stores immutable ledger entries but has no payout request/provider state. This module will become actionable when withdrawal eligibility, provider callbacks and reconciliation records are implemented.'],
+    Disputes: ['Dispute workflow is not configured', 'Assignment statuses include a disputed state, but evidence, case ownership, appeals and resolution actions are not yet modeled.'],
+    Announcements: ['Announcement publishing is not configured', 'Platform-wide notices need a content model, audience controls, delivery status and an audit trail before they can be published here.'],
+    Security: ['Security controls overview', 'Administrator access requires a provisioned staff account, a password and a TOTP code. Session revocation, delegated role administration and security alert ingestion are not yet connected.'],
+    Settings: ['Platform settings are not exposed', 'Configuration changes need typed settings, change review and audit policies before administrators can edit them here.'],
+  };
+  const [title, body] = details[page];
+  return <div className="page-content"><PageHeading eyebrow="PLATFORM GOVERNANCE" title={page} description="Administrative module status."/><Panel title={title}><EmptyState title="Foundation in place; workflow still required" body={body}/></Panel></div>;
+}
+function Status({ value }: { value: string }) { const key = value.toLowerCase().replaceAll(' ', '-'); return <span className={`status-tag ${key}`}>{value}</span>; }
