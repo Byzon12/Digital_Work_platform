@@ -4,8 +4,10 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from .auth import AdminTokenSerializer
 from .views import (
     AdminAuditListView,
+    AdminAccountRoleView,
     AdminDashboardAuditView,
     AdminHealthView,
+    AdminIAMAccountsView,
     AdminListingActionView,
     AdminListingListView,
     AdminMeView,
@@ -40,4 +42,6 @@ urlpatterns = [
     path("audit-logs/recent/", AdminDashboardAuditView.as_view(), name="admin-recent-audit"),
     path("system-health/", AdminHealthView.as_view(), name="admin-system-health"),
     path("system-operations/", AdminSystemOperationsView.as_view(), name="admin-system-operations"),
+    path("iam/accounts/", AdminIAMAccountsView.as_view(), name="admin-iam-accounts"),
+    path("iam/accounts/<int:pk>/role/", AdminAccountRoleView.as_view(), name="admin-account-role"),
 ]

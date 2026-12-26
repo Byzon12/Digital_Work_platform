@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Activity, AlertTriangle, Clock3,
   Database, HardDrive, LockKeyhole, RefreshCw, Server, ShieldAlert, ShieldCheck,
@@ -35,7 +35,7 @@ function bytes(value: number | null) {
 }
 function timestamp(value: string) { return new Date(value).toLocaleString(); }
 
-export default function SystemOperations({ token }: { token: string }) {
+export default function SystemOperations({ token, role = 'super_admin' }: { token: string; role?: string }) {
   const [data, setData] = useState<Operations | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -66,7 +66,7 @@ export default function SystemOperations({ token }: { token: string }) {
   return <div className="operations-page">
     <header className="operations-heading">
       <div><p className="operations-eyebrow">CENTRAL PLATFORM CONTROL</p><h1>System Operations &amp; Security Center</h1><p>Infrastructure health, security activity, database status and privileged access.</p></div>
-      <div className="operations-heading-actions"><span className="super-only"><LockKeyhole size={14}/> SUPER ADMIN</span><button className="operations-refresh" onClick={() => void load(true)} disabled={refreshing}><RefreshCw size={15} className={refreshing ? 'spin' : ''}/>{refreshing ? 'Refreshing' : 'Refresh'}</button></div>
+      <div className="operations-heading-actions"><span className="super-only"><LockKeyhole size={14}/> {roleLabels[role as IamRole] ?? 'ADMIN'}</span><button className="operations-refresh" onClick={() => void load(true)} disabled={refreshing}><RefreshCw size={15} className={refreshing ? 'spin' : ''}/>{refreshing ? 'Refreshing' : 'Refresh'}</button></div>
     </header>
     <div className="operations-notice"><ShieldCheck size={17}/><span><b>Read-only operational view.</b> Production changes, recovery actions and secret access require separate approval workflows.</span></div>
     <nav className="operations-tabs" aria-label="System operations sections">{tabs.map(item => <button key={item} className={tab === item ? 'selected' : ''} onClick={() => setTab(item)}>{item}</button>)}</nav>
@@ -161,4 +161,112 @@ function Gauge({ label, percent, detail }: { label: string; percent: number | nu
 }
 function EventTable({ events }: { events: AuthEvent[] }) {
   return <div className="database-table-wrap"><table className="operations-table"><thead><tr><th>Time</th><th>Account hint</th><th>Result</th><th>Reason</th></tr></thead><tbody>{events.map(event => <tr key={event.id}><td>{timestamp(event.created_at)}</td><td>{event.identifier_hint}</td><td><State value={event.outcome}/></td><td>{event.reason.replaceAll('_', ' ')}</td></tr>)}</tbody></table></div>;
+}
+
+type IamRole = 'worker' | 'employer' | 'support_admin' | 'finance_admin' | 'security_admin' | 'system_admin' | 'super_admin';
+type IamAccount = { id: number; display_name: string; email: string; account_type: 'worker' | 'employer'; is_active: boolean; is_staff: boolean; role: IamRole | 'unassigned_admin'; created_at: string };
+const roleLabels: Record<IamRole, string> = { worker: 'Worker', employer: 'Employer', support_admin: 'Support Admin', finance_admin: 'Finance Admin', security_admin: 'Security Admin', system_admin: 'System Administrator', super_admin: 'Super Admin' };
+
+export function RoleManagementPage({ token, currentAdminId }: { token: string; currentAdminId: number }) {
+  const [accounts, setAccounts] = useState<IamAccount[]>([]);
+  const [search, setSearch] = useState('');
+  const [drafts, setDrafts] = useState<Record<number, IamRole | 'unassigned_admin'>>({});
+  const [selected, setSelected] = useState<IamAccount | null>(null);
+  const [reason, setReason] = useState('');
+  const [otp, setOtp] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const response = await fetch(`${API}/admin/iam/accounts/?search=${encodeURIComponent(search)}`, { headers: { Authorization: `Bearer ${token}` } });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail ?? 'Accounts could not be loaded.');
+      setAccounts(body.results as IamAccount[]);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Accounts could not be loaded.'); }
+    finally { setLoading(false); }
+  }, [search, token]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), search ? 220 : 0);
+    return () => window.clearTimeout(timer);
+  }, [load, search]);
+
+  function beginChange(account: IamAccount) {
+    const role = drafts[account.id] ?? account.role;
+    if (role === account.role) return;
+    setSelected(account); setReason(''); setOtp(''); setError(''); setNotice('');
+  }
+
+  async function saveRole(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selected) return;
+    const role = drafts[selected.id] ?? selected.role;
+    if (role === 'unassigned_admin') { setError('Choose one of the available roles.'); return; }
+    setSaving(true); setError('');
+    try {
+      const response = await fetch(`${API}/admin/iam/accounts/${selected.id}/role/`, {
+        method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role, reason, otp }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail ?? 'Role change was rejected.');
+      setAccounts(current => current.map(account => account.id === selected.id ? body as IamAccount : account));
+      setSelected(null); setNotice(`${selected.display_name} is now assigned ${roleLabels[role]}.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Role change was rejected.'); }
+    finally { setSaving(false); }
+  }
+
+  return <div className="page-content iam-page">
+    <PageHeading eyebrow="SUPER ADMIN · IDENTITY & ACCESS" title="Role management" description="Assign platform and administrative roles with a reason and step-up MFA."/>
+    <div className="iam-guardrail"><LockKeyhole size={17}/><span>Changes apply to real accounts immediately. Each change requires your current six-digit MFA code and a reason. Super Admin promotion or demotion is held until a two-person approval workflow is available. The last active Super Admin cannot be removed.</span></div>
+    <IamPanel title="Accounts & roles" subtitle="Worker and employer accounts can be promoted to scoped administrator roles. Account type cannot be changed here.">
+      <IamSearch search={search} setSearch={setSearch} placeholder="Search account name or email"/>
+      {notice && <div className="table-notice"><ShieldCheck size={15}/>{notice}</div>}
+      <IamTable headers={["Account", "Platform type", "Current role", "Assign role", "Status", "Action"]} loading={loading} empty={!accounts.length}>
+        {accounts.map(account => {
+          const draft = drafts[account.id] ?? account.role;
+          const options: IamRole[] = [account.account_type, 'support_admin', 'finance_admin', 'security_admin', 'system_admin', ...(account.role === 'super_admin' ? ['super_admin' as const] : [])];
+          const self = account.id === currentAdminId;
+          return <tr key={account.id}>
+            <td><b>{account.display_name}</b><small className="cell-sub">{account.email || `Account #${account.id}`}</small></td>
+            <td>{account.account_type === 'worker' ? 'Worker' : 'Employer'}</td>
+            <td><span className="iam-current-role">{account.role === 'unassigned_admin' ? 'Unassigned Admin' : roleLabels[account.role]}</span></td>
+            <td><select className="iam-role-select" aria-label={`Role for ${account.display_name}`} value={draft} onChange={event => setDrafts(current => ({ ...current, [account.id]: event.target.value as IamRole }))}>{account.role === 'unassigned_admin' && <option value="unassigned_admin">Unassigned Admin</option>}{options.map(option => <option key={option} value={option}>{roleLabels[option]}</option>)}{account.role !== 'super_admin' && <option value="super_admin" disabled>Super Admin · two approvals required</option>}</select></td>
+            <td><State value={account.is_active ? 'active' : 'suspended'}/></td>
+            <td><button className="action-link" disabled={self || draft === account.role || saving} title={self ? 'Use another Super Admin to change your own role.' : undefined} onClick={() => beginChange(account)}>{self ? 'Your account' : 'Review change'}</button></td>
+          </tr>;
+        })}
+      </IamTable>
+      {selected && <form className="iam-confirm" onSubmit={saveRole}>
+        <div className="iam-confirm-heading"><div><b>Confirm role change</b><small>{selected.display_name}: {selected.role === 'unassigned_admin' ? 'Unassigned Admin' : roleLabels[selected.role]} → {roleLabels[drafts[selected.id] as IamRole]}</small></div><button type="button" className="iam-close" onClick={() => setSelected(null)}>Cancel</button></div>
+        <label>Reason for the change<textarea required minLength={8} value={reason} onChange={event => setReason(event.target.value)} placeholder="Explain the access change and business need."/></label>
+        <label>Current Super Admin MFA code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit code"/></label>
+        <p>Promoted administrators need MFA provisioned before they can sign in to the admin portal.</p>
+        {error && <div className="iam-form-error">{error}</div>}
+        <button className="primary-button" type="submit" disabled={saving || reason.trim().length < 8 || otp.length !== 6}>{saving ? 'Applying…' : 'Confirm & apply role'}</button>
+      </form>}
+    </IamPanel>
+    {!selected && error && <div className="global-error"><AlertTriangle size={16}/>{error}</div>}
+    <IamPanel title="Role boundaries" subtitle="Administrative permissions are enforced by the backend on every protected module.">
+      <div className="iam-boundaries"><div><b>Support Admin</b><span>Worker and employer accounts, organizations, listings and work review.</span></div><div><b>Finance Admin</b><span>Transactions and revenue oversight.</span></div><div><b>Security Admin</b><span>Security activity, authentication records and audit review.</span></div><div><b>System Administrator</b><span>System health and read-only operations visibility.</span></div><div><b>Super Admin</b><span>All scoped modules and role assignment.</span></div></div>
+    </IamPanel>
+  </div>;
+}
+
+function PageHeading({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) {
+  return <header className="page-heading"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div></header>;
+}
+
+function IamPanel({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
+  return <section className="panel iam-panel"><div className="panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div></div>{children}</section>;
+}
+function IamSearch({ search, setSearch, placeholder }: { search: string; setSearch: (value: string) => void; placeholder: string }) {
+  return <div className="table-tools"><label className="table-search"><Activity size={15}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder={placeholder}/></label></div>;
+}
+function IamTable({ headers, loading, empty, children }: { headers: string[]; loading: boolean; empty: boolean; children: ReactNode }) {
+  return <div className="table-scroll"><table className="data-table"><thead><tr>{headers.map(header => <th key={header}>{header}</th>)}</tr></thead><tbody>{loading ? <tr><td colSpan={headers.length} className="table-empty">Loading accounts…</td></tr> : empty ? <tr><td colSpan={headers.length} className="table-empty">No accounts matched.</td></tr> : children}</tbody></table></div>;
 }

@@ -4,8 +4,9 @@ import shutil
 import time
 
 from django.contrib.auth import get_user_model
-from django.db import connection
-from django.db.models import Count, F, Sum
+from django.contrib.auth.models import Group
+from django.db import connection, transaction
+from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers, status
@@ -18,8 +19,9 @@ from apps.marketplace.models import WorkListing
 from apps.organizations.models import Organization
 from apps.work.models import Application, Assignment
 from .models import AdminAuditEvent, AdminAuthAttempt
-from .permissions import IsPlatformAdmin, IsSuperAdmin
+from .permissions import ALL_ADMIN_ROLES, ROLE_GROUPS, IsPlatformAdmin, IsStaffAccount, IsSuperAdmin
 from .serializers import AdminAuditEventSerializer
+from .totp import verify_code
 
 
 def audit(request, action, target_type, target_id="", reason="", details=None):
@@ -28,16 +30,20 @@ def audit(request, action, target_type, target_id="", reason="", details=None):
 
 
 class AdminMeView(APIView):
-    permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
+    permission_classes = [permissions.IsAuthenticated, IsStaffAccount]
 
     def get(self, request):
         user = request.user
+        group_names = set(user.groups.values_list("name", flat=True))
+        role = "super_admin" if user.is_superuser else next(
+            (role_key for role_key, group_name in ROLE_GROUPS.items() if group_name in group_names), "unassigned_admin")
         return Response({"id": user.id, "username": user.username, "display_name": user.display_name or user.username,
-                         "email": user.email, "role": "super_admin" if user.is_superuser else "platform_admin",
+                         "email": user.email, "role": role,
                          "groups": list(user.groups.values_list("name", flat=True))})
 
 
 class AdminOverviewView(APIView):
+    admin_roles = ALL_ADMIN_ROLES
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def get(self, request):
@@ -90,6 +96,7 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
 
 class AdminUserListView(generics.ListAPIView):
+    admin_roles = {"support_admin"}
     serializer_class = AdminUserSerializer
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     search_fields = ["username", "email", "display_name"]
@@ -110,6 +117,7 @@ class AdminUserListView(generics.ListAPIView):
 
 
 class AdminUserActionView(APIView):
+    admin_roles = {"support_admin"}
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, pk):
@@ -125,10 +133,107 @@ class AdminUserActionView(APIView):
         reason = str(request.data.get("reason", "")).strip()
         if action not in {"suspend", "reactivate"} or not reason:
             return Response({"detail": "Choose suspend or reactivate and provide a reason."}, status=status.HTTP_400_BAD_REQUEST)
+        if target.is_superuser and action == "suspend" and get_user_model().objects.filter(
+                is_staff=True, is_superuser=True, is_active=True).exclude(pk=target.pk).count() == 0:
+            return Response({"detail": "The last active Super Admin cannot be suspended."}, status=status.HTTP_400_BAD_REQUEST)
         target.is_active = action == "reactivate"
         target.save(update_fields=["is_active"])
         audit(request, f"user.{action}", "user", target.pk, reason, {"is_active": target.is_active})
         return Response(AdminUserSerializer(target).data)
+
+
+ADMIN_ROLE_LABELS = {
+    "worker": "Worker",
+    "employer": "Employer",
+    "support_admin": "Support Admin",
+    "finance_admin": "Finance Admin",
+    "security_admin": "Security Admin",
+    "system_admin": "System Administrator",
+    "super_admin": "Super Admin",
+}
+
+
+def admin_role_for(user):
+    if user.is_superuser:
+        return "super_admin"
+    groups = set(user.groups.values_list("name", flat=True))
+    for role, group_name in ROLE_GROUPS.items():
+        if group_name in groups:
+            return role
+    if user.is_staff:
+        return "unassigned_admin"
+    return user.account_type
+
+
+def iam_account_data(user):
+    return {"id": user.pk, "display_name": user.display_name or user.username, "email": user.email,
+            "account_type": user.account_type, "is_active": user.is_active, "is_staff": user.is_staff,
+            "role": admin_role_for(user), "created_at": user.date_joined}
+
+
+class AdminIAMAccountsView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdmin]
+
+    def get(self, request):
+        User = get_user_model()
+        accounts = User.objects.prefetch_related("groups").order_by("-date_joined")
+        search = request.query_params.get("search", "").strip()
+        if search:
+            accounts = accounts.filter(Q(username__icontains=search) | Q(email__icontains=search) |
+                                       Q(display_name__icontains=search))
+        rows = list(accounts[:100])
+        return Response({"count": len(rows), "results": [iam_account_data(user) for user in rows]})
+
+
+class AdminAccountRoleView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdmin]
+
+    def patch(self, request, pk):
+        role = str(request.data.get("role", "")).strip()
+        reason = str(request.data.get("reason", "")).strip()
+        otp = str(request.data.get("otp", "")).strip()
+        if role not in ADMIN_ROLE_LABELS or len(reason) < 8:
+            return Response({"detail": "Choose a role and enter a reason of at least 8 characters."}, status=status.HTTP_400_BAD_REQUEST)
+        if not verify_code(request.user.username, otp):
+            audit(request, "iam.role_change_rejected", "user", pk, "Step-up MFA was not verified.",
+                  {"requested_role": role})
+            return Response({"detail": "Enter the current six-digit Super Admin MFA code."}, status=status.HTTP_403_FORBIDDEN)
+
+        User = get_user_model()
+        if request.user.pk == pk:
+            return Response({"detail": "Use another Super Admin to change your own role."}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            try:
+                target = User.objects.select_for_update().prefetch_related("groups").get(pk=pk)
+            except User.DoesNotExist:
+                return Response(status=status.HTTP_404_NOT_FOUND)
+
+            if (role == "super_admin" and not target.is_superuser) or (target.is_superuser and role != "super_admin"):
+                return Response({"detail": "Super Admin promotions and demotions require a separate two-person approval workflow, which is not yet available."},
+                                status=status.HTTP_409_CONFLICT)
+
+            if role in {"worker", "employer"} and target.account_type != role:
+                return Response({"detail": f"This account's platform type is {target.account_type}; it cannot be changed to {role}."},
+                                status=status.HTTP_400_BAD_REQUEST)
+
+            locked_super_admin_ids = list(User.objects.select_for_update().filter(
+                is_staff=True, is_superuser=True, is_active=True).order_by("pk").values_list("pk", flat=True))
+            previous_role = admin_role_for(target)
+            if target.pk in locked_super_admin_ids and role != "super_admin" and len(locked_super_admin_ids) <= 1:
+                return Response({"detail": "The last active Super Admin cannot be demoted."}, status=status.HTTP_400_BAD_REQUEST)
+
+            target.is_superuser = role == "super_admin"
+            target.is_staff = role not in {"worker", "employer"}
+            target.save(update_fields=["is_superuser", "is_staff"])
+            if role in ROLE_GROUPS:
+                group, _ = Group.objects.get_or_create(name=ROLE_GROUPS[role])
+                target.groups.set([group])
+            else:
+                target.groups.clear()
+            audit(request, "iam.role_changed", "user", target.pk, reason,
+                  {"previous_role": previous_role, "new_role": role, "step_up_mfa": True})
+        target.refresh_from_db()
+        return Response(iam_account_data(target))
 
 
 class AdminOrganizationSerializer(serializers.ModelSerializer):
@@ -139,6 +244,7 @@ class AdminOrganizationSerializer(serializers.ModelSerializer):
 
 
 class AdminOrganizationListView(generics.ListAPIView):
+    admin_roles = {"support_admin"}
     serializer_class = AdminOrganizationSerializer
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     search_fields = ["name", "slug", "country_code"]
@@ -147,6 +253,7 @@ class AdminOrganizationListView(generics.ListAPIView):
 
 
 class AdminOrganizationActionView(APIView):
+    admin_roles = {"support_admin"}
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, pk):
@@ -171,6 +278,7 @@ class AdminListingSerializer(serializers.ModelSerializer):
 
 
 class AdminListingListView(generics.ListAPIView):
+    admin_roles = {"support_admin"}
     serializer_class = AdminListingSerializer
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     search_fields = ["title", "organization__name", "description"]
@@ -180,6 +288,7 @@ class AdminListingListView(generics.ListAPIView):
 
 
 class AdminListingActionView(APIView):
+    admin_roles = {"support_admin"}
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, pk):
@@ -211,6 +320,7 @@ class AdminTransactionSerializer(serializers.ModelSerializer):
 
 
 class AdminTransactionListView(generics.ListAPIView):
+    admin_roles = {"finance_admin"}
     serializer_class = AdminTransactionSerializer
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     search_fields = ["transaction__reference", "transaction__memo"]
@@ -219,6 +329,7 @@ class AdminTransactionListView(generics.ListAPIView):
 
 
 class AdminAuditListView(generics.ListAPIView):
+    admin_roles = ALL_ADMIN_ROLES
     serializer_class = AdminAuditEventSerializer
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     search_fields = ["action", "target_type", "target_id", "reason", "actor__username"]
@@ -226,6 +337,7 @@ class AdminAuditListView(generics.ListAPIView):
 
 
 class AdminHealthView(APIView):
+    admin_roles = {"security_admin", "system_admin"}
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def get(self, request):
@@ -252,7 +364,8 @@ class AdminHealthView(APIView):
 
 
 class AdminSystemOperationsView(APIView):
-    permission_classes = [permissions.IsAuthenticated, IsSuperAdmin]
+    admin_roles = {"security_admin", "system_admin"}
+    permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def get(self, request):
         services = [{"name": "Backend API", "status": "operational", "latency_ms": None}]
@@ -350,12 +463,14 @@ class AdminSystemOperationsView(APIView):
 
 
 class AdminTaskListView(generics.ListAPIView):
+    admin_roles = {"support_admin"}
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     def get(self, request):
         return Response({"results": list(Assignment.objects.select_related("listing", "worker").order_by("-updated_at").values("id", "status", "updated_at", "listing__title", "worker__display_name")[:100])})
 
 
 class AdminDashboardAuditView(APIView):
+    admin_roles = ALL_ADMIN_ROLES
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     def get(self, request):
         rows = AdminAuditEvent.objects.select_related("actor")[:8]

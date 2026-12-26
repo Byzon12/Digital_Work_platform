@@ -74,3 +74,25 @@
 @media(max-width:1050px){.operations-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.operations-service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.operations-page{padding:21px 15px 30px}.operations-heading{flex-direction:column}.operations-heading h1{font-size:21px}.operations-heading-actions{width:100%;justify-content:space-between}.operations-two-col{grid-template-columns:1fr}.operations-metric-grid{grid-template-columns:1fr}.operations-tabs button{padding:9px 10px}}
 @media(max-width:480px){.operations-stat-grid{gap:8px}.operations-stat{padding:11px}.operations-stat>b{font-size:18px}.operations-stat-label{font-size:9px}.operations-stat>small{font-size:8px}.operations-service-grid{grid-template-columns:1fr}.operations-card{padding:13px}.security-summary{grid-template-columns:1fr}.service-row{grid-template-columns:12px minmax(75px,1fr) auto}.service-latency{display:none}}
+.iam-page{max-width:1480px}
+.iam-guardrail{display:flex;align-items:flex-start;gap:9px;padding:12px 14px;margin:0 0 14px;border:1px solid #d9e5ff;border-radius:10px;background:#f2f6ff;color:#42516e;font-size:10px;line-height:1.55}
+.iam-guardrail svg{flex:none;color:#3568ee}
+.iam-role-select{min-width:145px;max-width:180px;padding:7px 9px;border:1px solid #dfe4ed;border-radius:7px;background:#fff;color:#3c4961;font-size:10px}
+.iam-role-select:focus,.iam-confirm input:focus,.iam-confirm textarea:focus{outline:2px solid #3568ee33;border-color:#3568ee}
+.iam-current-role{font-size:10px;font-weight:700;color:#36435b}
+.iam-confirm{display:grid;grid-template-columns:1.3fr 1fr 1fr auto;align-items:end;gap:10px;margin-top:14px;padding:14px;border:1px solid #dce5fa;border-radius:10px;background:#f8faff}
+.iam-confirm-heading{align-self:center}
+.iam-confirm-heading b,.iam-confirm-heading small{display:block}
+.iam-confirm-heading b{font-size:11px;color:#263651}.iam-confirm-heading small{margin-top:5px;color:#78849a;font-size:9px}
+.iam-confirm label{display:grid;gap:5px;color:#626e83;font-size:9px;font-weight:700}
+.iam-confirm input,.iam-confirm textarea{width:100%;min-height:34px;padding:8px 9px;border:1px solid #dfe4ed;border-radius:7px;background:white;color:#27344b;font:inherit;font-size:10px}
+.iam-confirm textarea{min-height:60px;resize:vertical}
+.iam-confirm>p{grid-column:1/4;margin:0;color:#78849a;font-size:9px}
+.iam-confirm .primary-button{min-height:35px;white-space:nowrap}
+.iam-form-error{grid-column:1/4;color:#aa403d;font-size:10px}
+.iam-close{align-self:flex-start;padding:6px 9px;border:1px solid #dfe4ed;border-radius:7px;background:white;color:#647087;font-size:9px;cursor:pointer}
+.iam-boundaries{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.iam-boundaries>div{display:grid;gap:5px;padding:11px;border:1px solid #edf0f4;border-radius:8px;background:#fbfcfe}
+.iam-boundaries b{color:#34415a;font-size:10px}.iam-boundaries span{color:#8993a4;font-size:9px;line-height:1.5}
+@media(max-width:1000px){.iam-confirm{grid-template-columns:1fr 1fr}.iam-confirm-heading{grid-column:1/-1}.iam-confirm>p,.iam-form-error{grid-column:1/-1}.iam-confirm .primary-button{grid-column:1/-1}}
+@media(max-width:620px){.iam-boundaries{grid-template-columns:1fr}.iam-role-select{min-width:125px}.iam-confirm{grid-template-columns:1fr}.iam-confirm-heading,.iam-confirm>p,.iam-form-error,.iam-confirm .primary-button{grid-column:1}}
