@@ -5,6 +5,7 @@ import {
   LayoutDashboard, LockKeyhole, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Users,
   UserRound, XCircle,
 } from 'lucide-react';
+import SystemOperations from './SystemOperations';
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
 type Admin = { id: number; username: string; display_name: string; email: string; role: string; groups: string[] };
@@ -34,7 +35,7 @@ const navGroups = [
   { title: 'Overview', items: [{ label: 'Dashboard', icon: LayoutDashboard }, { label: 'Analytics', icon: BarChart3 }, { label: 'Live monitoring', icon: Activity }] },
   { title: 'Management', items: [{ label: 'Workers', icon: UserRound }, { label: 'Employers', icon: Building2 }, { label: 'Jobs & projects', icon: BriefcaseBusiness }, { label: 'Tasks', icon: ClipboardList }, { label: 'Quality assurance', icon: ClipboardCheck }] },
   { title: 'Finance', items: [{ label: 'Transactions', icon: ArrowDownLeft }, { label: 'Withdrawals', icon: ArrowUpRight }, { label: 'Revenue', icon: CircleDollarSign }] },
-  { title: 'System', items: [{ label: 'Disputes', icon: AlertCircle }, { label: 'Announcements', icon: Bell }, { label: 'System health', icon: Activity }, { label: 'Security', icon: Shield }, { label: 'Audit logs', icon: FileClock }, { label: 'Settings', icon: Settings }] },
+  { title: 'System', items: [{ label: 'Operations & Security', icon: Shield, superAdminOnly: true }, { label: 'Disputes', icon: AlertCircle }, { label: 'Announcements', icon: Bell }, { label: 'System health', icon: Activity }, { label: 'Security', icon: Shield }, { label: 'Audit logs', icon: FileClock }, { label: 'Settings', icon: Settings }] },
 ];
 
 function fmtNumber(value: number) { return new Intl.NumberFormat('en').format(value); }
@@ -76,7 +77,7 @@ export default function App() {
       <div className="admin-brand"><span className="brand-glyph"><Sparkles size={19}/></span><span>WorkPlatform<small>SUPER ADMIN</small></span><button className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><XCircle size={19}/></button></div>
       <div className="sidebar-search"><Search size={16}/><input placeholder="Search modules" value={search} onChange={event => setSearch(event.target.value)}/><kbd>/</kbd></div>
       <nav>{navGroups.map(group => {
-        const items = group.items.filter(item => item.label.toLowerCase().includes(search.toLowerCase()));
+        const items = group.items.filter(item => (!('superAdminOnly' in item) || !item.superAdminOnly || admin.role === 'super_admin') && item.label.toLowerCase().includes(search.toLowerCase()));
         if (!items.length) return null;
         return <div className="nav-group" key={group.title}><div className="nav-caption">{group.title}</div>{items.map(({ label, icon: Icon }) => <button key={label} className={page === label ? 'nav-active' : ''} onClick={() => navigate(label)}><Icon size={16}/><span>{label}</span>{label === 'Dashboard' && <span className="nav-dot"/>}</button>)}</div>;
       })}</nav>
@@ -90,6 +91,7 @@ export default function App() {
       {page === 'Analytics' && <Dashboard token={token} setPage={navigate} setError={setError} analytics/>}
       {page === 'Live monitoring' && <HealthPage token={token} live setError={setError}/>}
       {page === 'System health' && <HealthPage token={token} setError={setError}/>}
+      {page === 'Operations & Security' && admin.role === 'super_admin' && <SystemOperations token={token}/>}
       {page === 'Workers' && <UsersPage token={token} role="worker" setError={setError}/>}
       {page === 'Employers' && <OrganizationsPage token={token} setError={setError}/>}
       {page === 'Jobs & projects' && <ListingsPage token={token} setError={setError}/>}

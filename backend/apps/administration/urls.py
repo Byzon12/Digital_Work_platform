@@ -12,6 +12,7 @@ from .views import (
     AdminOrganizationActionView,
     AdminOrganizationListView,
     AdminOverviewView,
+    AdminSystemOperationsView,
     AdminTaskListView,
     AdminTransactionListView,
     AdminUserActionView,
@@ -38,4 +39,5 @@ urlpatterns = [
     path("audit-logs/", AdminAuditListView.as_view(), name="admin-audit-logs"),
     path("audit-logs/recent/", AdminDashboardAuditView.as_view(), name="admin-recent-audit"),
     path("system-health/", AdminHealthView.as_view(), name="admin-system-health"),
+    path("system-operations/", AdminSystemOperationsView.as_view(), name="admin-system-operations"),
 ]

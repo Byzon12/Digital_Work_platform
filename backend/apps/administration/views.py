@@ -1,8 +1,11 @@
 from datetime import timedelta
+import os
+import shutil
+import time
 
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.db.models import Count, Sum
+from django.db.models import Count, F, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers, status
@@ -14,8 +17,8 @@ from apps.finance.models import LedgerEntry, LedgerTransaction
 from apps.marketplace.models import WorkListing
 from apps.organizations.models import Organization
 from apps.work.models import Application, Assignment
-from .models import AdminAuditEvent
-from .permissions import IsPlatformAdmin
+from .models import AdminAuditEvent, AdminAuthAttempt
+from .permissions import IsPlatformAdmin, IsSuperAdmin
 from .serializers import AdminAuditEventSerializer
 
 
@@ -246,6 +249,104 @@ class AdminHealthView(APIView):
         except Exception:
             services.append({"name": "Redis", "status": "degraded", "latency_ms": None})
         return Response({"services": services, "client_telemetry": "unavailable", "checked_at": timezone.now()})
+
+
+class AdminSystemOperationsView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdmin]
+
+    def get(self, request):
+        services = [{"name": "Backend API", "status": "operational", "latency_ms": None}]
+        database = {"status": "degraded", "engine": "PostgreSQL", "size_bytes": None,
+                    "active_connections": None, "max_connections": None, "backup_status": "not_configured"}
+        started = time.perf_counter()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""SELECT pg_database_size(current_database()),
+                                  COUNT(*) FILTER (WHERE state = 'active'),
+                                  current_setting('max_connections')::integer
+                                  FROM pg_stat_activity""")
+                size, active, maximum = cursor.fetchone()
+                cursor.execute("SELECT version()")
+                version = cursor.fetchone()[0]
+            database.update({"status": "operational", "size_bytes": size, "active_connections": active,
+                             "max_connections": maximum, "version": version.split(",", 1)[0]})
+            services.append({"name": "PostgreSQL", "status": "operational",
+                             "latency_ms": round((time.perf_counter() - started) * 1000)})
+        except Exception:
+            services.append({"name": "PostgreSQL", "status": "degraded", "latency_ms": None})
+
+        cache = {"status": "degraded", "memory_bytes": None, "connected_clients": None,
+                 "persistence": "not_reported"}
+        started = time.perf_counter()
+        try:
+            import redis
+            client = redis.Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+                                          socket_connect_timeout=2, socket_timeout=2)
+            info = client.info(section="memory") | client.info(section="clients") | client.info(section="persistence")
+            save_policy = client.config_get("save").get("save", "")
+            client.ping()
+            cache.update({"status": "operational", "memory_bytes": info.get("used_memory"),
+                          "connected_clients": info.get("connected_clients"),
+                          "persistence": "enabled" if info.get("aof_enabled") or save_policy else "not_configured"})
+            services.append({"name": "Redis", "status": "operational",
+                             "latency_ms": round((time.perf_counter() - started) * 1000)})
+        except Exception:
+            services.append({"name": "Redis", "status": "degraded", "latency_ms": None})
+
+        memory = {"available": False, "used_bytes": None, "limit_bytes": None, "percent": None}
+        try:
+            used = int(open("/sys/fs/cgroup/memory.current", encoding="ascii").read().strip())
+            limit_text = open("/sys/fs/cgroup/memory.max", encoding="ascii").read().strip()
+            limit = int(limit_text) if limit_text != "max" else None
+            memory = {"available": limit is not None, "used_bytes": used,
+                      "limit_bytes": limit, "percent": round(used / limit * 100, 1) if limit else None}
+        except (OSError, ValueError, ZeroDivisionError):
+            pass
+        try:
+            disk = shutil.disk_usage("/")
+            disk_data = {"available": True, "used_bytes": disk.used, "total_bytes": disk.total,
+                         "percent": round(disk.used / disk.total * 100, 1) if disk.total else None}
+        except OSError:
+            disk_data = {"available": False, "used_bytes": None, "total_bytes": None, "percent": None}
+        network = {"available": False, "received_bytes": None, "sent_bytes": None}
+        try:
+            rx = tx = 0
+            for line in open("/proc/net/dev", encoding="ascii").read().splitlines()[2:]:
+                interface, stats = line.split(":", 1)
+                if interface.strip() == "lo":
+                    continue
+                values = stats.split()
+                rx += int(values[0]); tx += int(values[8])
+            network = {"available": True, "received_bytes": rx, "sent_bytes": tx}
+        except (OSError, ValueError, IndexError):
+            pass
+
+        now = timezone.now()
+        day_ago = now - timedelta(hours=24)
+        attempts = AdminAuthAttempt.objects.filter(created_at__gte=day_ago)
+        recent_auth = list(attempts.values("id", "identifier_hint", "outcome", "reason", "created_at",
+                                           actor_name=F("actor__display_name"))[:12])
+        recent_audit = list(AdminAuditEvent.objects.select_related("actor").values(
+            "id", "action", "target_type", "target_id", "reason", "created_at",
+            actor_name=F("actor__display_name"))[:10])
+        User = get_user_model()
+        return Response({
+            "checked_at": now,
+            "services": services,
+            "runtime": {"scope": "backend container", "memory": memory, "disk": disk_data,
+                        "network": network, "cpu": {"available": False, "note": "CPU sampling is not configured."}},
+            "database": database,
+            "cache": cache,
+            "security": {"failed_admin_signins_24h": attempts.filter(outcome=AdminAuthAttempt.Outcome.FAILED).count(),
+                         "successful_admin_signins_24h": attempts.filter(outcome=AdminAuthAttempt.Outcome.SUCCESS).count(),
+                         "recent_authentication": recent_auth,
+                         "threat_feed": "not_configured", "firewall_events": "not_configured"},
+            "access": {"active_staff": User.objects.filter(is_staff=True, is_active=True).count(),
+                       "active_super_admins": User.objects.filter(is_staff=True, is_superuser=True, is_active=True).count()},
+            "recent_audit": recent_audit,
+            "capabilities": {"client_telemetry": "not_configured", "host_metrics": "not_configured",
+                             "backup_provider": "not_configured", "database_changes": "read_only"},
+        })
 
 
 class AdminTaskListView(generics.ListAPIView):
