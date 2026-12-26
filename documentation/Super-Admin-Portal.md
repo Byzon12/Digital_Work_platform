@@ -20,7 +20,8 @@ Admin access tokens are limited to 15 minutes and stored in session storage. A n
 - Jobs & projects: inspect listings and pause, reopen or close them with a required reason.
 - Tasks and Quality assurance: inspect assignment status, including submitted and disputed work.
 - Transactions and Revenue: read-only ledger entries; no balance editing is exposed.
-- System health and Live monitoring: database, backend and Redis checks. Client session, crash, uptime and latency telemetry is marked unavailable until a telemetry provider is connected.
+- System health and Live monitoring: database, backend and Redis checks, plus first-party worker/employer web and mobile telemetry for active sessions, app versions, session uptime, API latency samples, client errors and crash reports.
+- Client telemetry uses authenticated session heartbeats and records no user IDs, device IDs, request bodies, access tokens, stack traces or raw error messages. Super Admin and system/security administrators can view aggregate telemetry in the operations and system-health pages.
 - Audit logs: administrative logins and interventions.
 
 Withdrawals, disputes, announcements, security configuration and platform settings are shown as unavailable workflows because their underlying business models and approval flows are not yet present. Destructive financial controls are intentionally not exposed.

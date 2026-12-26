@@ -1,4 +1,4 @@
 from django.urls import path
-from .views import LedgerHistoryView, WalletView
+from .views import DarajaCallbackView, LedgerHistoryView, PaymentModeView, WalletView
 
-urlpatterns = [path("wallet/", WalletView.as_view()), path("ledger/", LedgerHistoryView.as_view())]
+urlpatterns = [path("payment-mode/", PaymentModeView.as_view()), path("wallet/", WalletView.as_view()), path("ledger/", LedgerHistoryView.as_view()), path("payments/daraja/callback/<str:token>/<str:kind>/", DarajaCallbackView.as_view())]

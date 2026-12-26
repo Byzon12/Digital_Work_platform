@@ -11,7 +11,9 @@ class Category(models.Model):
 class WorkListing(models.Model):
     class Status(models.TextChoices):
         DRAFT = "draft", "Draft"
+        PENDING_REVIEW = "pending_review", "Pending admin review"
         OPEN = "open", "Open"
+        REJECTED = "rejected", "Rejected"
         PAUSED = "paused", "Paused"
         CLOSED = "closed", "Closed"
     class AccessMode(models.TextChoices):
@@ -34,7 +36,7 @@ class WorkListing(models.Model):
     work_mode = models.CharField(max_length=12, choices=WorkMode.choices, default=WorkMode.REMOTE)
     location = models.CharField(max_length=180, blank=True)
     deadline = models.DateTimeField(null=True, blank=True)
-    status = models.CharField(max_length=12, choices=Status.choices, default=Status.DRAFT)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     class Meta:

@@ -4,6 +4,7 @@ import {
   Database, HardDrive, LockKeyhole, RefreshCw, Server, ShieldAlert, ShieldCheck,
   UsersRound, Wifi, type LucideIcon,
 } from 'lucide-react';
+import ClientTelemetryPanel, { type ClientTelemetry } from './ClientTelemetryPanel';
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
 type Service = { name: string; status: string; latency_ms: number | null };
@@ -18,6 +19,7 @@ type Operations = {
   security: { failed_admin_signins_24h: number; successful_admin_signins_24h: number; recent_authentication: AuthEvent[]; threat_feed: string; firewall_events: string };
   access: { active_staff: number; active_super_admins: number };
   recent_audit: AuditEvent[];
+  client_telemetry: ClientTelemetry;
   capabilities: { client_telemetry: string; host_metrics: string; backup_provider: string; database_changes: string };
 };
 type Metric = { available: boolean; used_bytes: number | null; limit_bytes?: number | null; total_bytes?: number | null; percent: number | null };
@@ -93,6 +95,7 @@ function Overview({ data, setTab }: { data: Operations; setTab: (tab: Tab) => vo
       <Stat icon={HardDrive} label="Container memory" value={memory.available ? `${memory.percent}%` : 'Not reported'} detail={memory.available ? `${bytes(memory.used_bytes)} of ${bytes(memory.limit_bytes ?? null)}` : 'cgroup memory limit unavailable'} tone="blue"/>
       <Stat icon={ShieldAlert} label="Failed admin sign-ins" value={String(data.security.failed_admin_signins_24h)} detail="Last 24 hours" tone={data.security.failed_admin_signins_24h ? 'warning' : 'green'}/>
     </section>
+    <ClientTelemetryPanel data={data.client_telemetry}/>
     <div className="operations-two-col">
       <section className="operations-card"><CardHeading icon={Activity} title="Service health" subtitle="Current dependency checks"/><div className="service-list">{data.services.map(service => <div className="service-row" key={service.name}><span className={`service-dot ${service.status}`}/><b>{service.name}</b><span className="service-latency">{service.latency_ms == null ? 'No latency sample' : `${service.latency_ms} ms`}</span><State value={service.status}/></div>)}</div><button className="operations-link" onClick={() => setTab('Infrastructure')}>View infrastructure details →</button></section>
       <section className="operations-card"><CardHeading icon={Wifi} title="Runtime and network" subtitle={`Observed inside the ${data.runtime.scope}`}/><MetricRow label="Container disk" value={disk.available ? `${disk.percent}% used · ${bytes(disk.used_bytes)} of ${bytes(disk.total_bytes ?? null)}` : 'Not reported'}/><MetricRow label="Network bytes received" value={bytes(data.runtime.network.received_bytes)}/><MetricRow label="Network bytes sent" value={bytes(data.runtime.network.sent_bytes)}/><MetricRow label="CPU usage" value="Not instrumented"/><p className="operations-card-note">Network values are cumulative since this container started. Host and multi-container metrics need Prometheus / node-exporter or a container metrics collector.</p></section>

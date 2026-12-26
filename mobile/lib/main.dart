@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -32,30 +33,36 @@ class Listing {
       required this.title,
       required this.company,
       required this.description,
+      this.requirements = '',
       required this.currency,
       required this.compensation,
       required this.mode,
       required this.access,
-      required this.status});
+      required this.status,
+      required this.escrowStatus});
   final int id;
   final String title;
   final String company;
   final String description;
+  final String requirements;
   final String currency;
   final int compensation;
   final String mode;
   final String access;
   final String status;
+  final String? escrowStatus;
   factory Listing.fromJson(Map<String, dynamic> json) => Listing(
       id: json['id'] as int,
       title: json['title'] as String,
       company: json['organization_name'] as String? ?? 'Organization',
       description: json['description'] as String,
+      requirements: json['requirements'] as String? ?? '',
       currency: json['currency'] as String,
       compensation: json['compensation_minor'] as int,
       mode: json['work_mode'] as String,
       access: json['access_mode'] as String,
-      status: json['status'] as String? ?? 'open');
+      status: json['status'] as String? ?? 'open',
+      escrowStatus: json['escrow_status'] as String?);
   String get pay {
     const zeroDigits = {
       'BIF',
@@ -100,11 +107,19 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   int tab = 0;
   bool workspaceLoading = false;
   bool employerMode = false;
+  String paymentMode = 'unknown';
   String employerSection = 'Overview';
   int? userId;
   Future<String?>? refreshInFlight;
+  Timer? clientTelemetryTimer;
+  Stopwatch clientUptime = Stopwatch();
+  String? clientTelemetrySessionId;
+  int? lastClientApiLatencyMs;
+  void Function(FlutterErrorDetails)? previousFlutterErrorHandler;
+  void Function(FlutterErrorDetails)? telemetryFlutterErrorHandler;
   List<Map<String, dynamic>> applications = [],
       assignments = [],
+      submissions = [],
       wallets = [],
       memberships = [],
       ledger = [];
@@ -112,11 +127,34 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   @override
   void initState() {
     super.initState();
+    previousFlutterErrorHandler = FlutterError.onError;
+    telemetryFlutterErrorHandler = (details) {
+      previousFlutterErrorHandler?.call(details);
+      unawaited(_sendClientTelemetry(
+          eventType: 'crash', errorType: details.exception.runtimeType.toString()));
+    };
+    FlutterError.onError = telemetryFlutterErrorHandler;
     _load();
+  }
+
+  @override
+  void dispose() {
+    clientTelemetryTimer?.cancel();
+    if (identical(FlutterError.onError, telemetryFlutterErrorHandler)) {
+      FlutterError.onError = previousFlutterErrorHandler;
+    }
+    super.dispose();
   }
 
   Future<void> _load() async {
     try {
+      try {
+        final config = await http.get(Uri.parse('$apiBase/payment-mode/'));
+        if (config.statusCode < 400) {
+          final data = jsonDecode(config.body) as Map<String, dynamic>;
+          paymentMode = data['payment_mode'] as String? ?? 'unknown';
+        }
+      } catch (_) {}
       final prefs = await SharedPreferences.getInstance();
       token = prefs.getString('access');
       if (token != null && mounted) setState(() => tab = 1);
@@ -172,6 +210,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           ));
 
   Future<void> _logout() async {
+    clientTelemetryTimer?.cancel();
+    clientTelemetrySessionId = null;
+    clientUptime = Stopwatch();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('access');
     await prefs.remove('refresh');
@@ -214,7 +255,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             ));
     if (credentials == null || !mounted) return;
     try {
-      final response = await http.post(Uri.parse('$apiBase/auth/${employer ? 'employer' : 'worker'}/token/'),
+      final response = await http.post(
+          Uri.parse('$apiBase/auth/${employer ? 'employer' : 'worker'}/token/'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode(
               {'username': credentials[0], 'password': credentials[1]}));
@@ -304,7 +346,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             : 'Could not create your account.';
         throw Exception(detail);
       }
-      final pair = await http.post(Uri.parse('$apiBase/auth/${employer ? 'employer' : 'worker'}/token/'),
+      final pair = await http.post(
+          Uri.parse('$apiBase/auth/${employer ? 'employer' : 'worker'}/token/'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({'username': values[2], 'password': values[3]}));
       if (pair.statusCode >= 400)
@@ -333,6 +376,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           content: Text('This opportunity is filled by employer assignment.')));
       return;
     }
+    if (applications.any((application) => application['listing'] == item.id)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('You already applied for this opportunity.')));
+      return;
+    }
     if (token == null) {
       await _login();
       return;
@@ -347,11 +395,17 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             'listing': item.id,
             'proposal': 'I am interested in this opportunity.'
           }));
-      if (response.statusCode >= 400)
-        throw Exception('Could not send application.');
+      final result = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode >= 400) {
+        final detail = result['detail'] ??
+            result.values.expand((value) => value is List ? value : [value]).join(' ');
+        throw Exception('Could not send application: $detail');
+      }
+      if (mounted) setState(() => applications = [result, ...applications]);
       if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Application sent.')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'Application sent. No payout number is needed to apply. Live payment details are requested when you submit work.')));
     } catch (e) {
       if (mounted)
         ScaffoldMessenger.of(context)
@@ -430,7 +484,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         _authorizedGet('/memberships/'),
         _authorizedGet('/listings/'),
         _authorizedGet('/ledger/?scope=personal'),
-        _authorizedGet('/ledger/?scope=organization')
+        _authorizedGet('/ledger/?scope=organization'),
+        _authorizedGet('/submissions/')
       ]);
       if (!mounted) return;
       setState(() {
@@ -443,13 +498,82 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         listings =
             _results(values[5]).map((item) => Listing.fromJson(item)).toList();
         ledger = [..._results(values[6]), ..._results(values[7])];
+        submissions = _results(values[8]);
       });
+      _startClientTelemetry();
     } catch (e) {
+      unawaited(_sendClientTelemetry(
+          eventType: 'error', errorType: e.runtimeType.toString()));
       if (mounted)
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
     } finally {
       if (mounted) setState(() => workspaceLoading = false);
+    }
+  }
+
+  String _newClientTelemetrySessionId() {
+    final random = math.Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes.map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
+
+  void _startClientTelemetry() {
+    if (token == null || clientTelemetrySessionId != null) return;
+    clientTelemetrySessionId = _newClientTelemetrySessionId();
+    clientUptime = Stopwatch()..start();
+    unawaited(_sendClientTelemetry());
+    clientTelemetryTimer = Timer.periodic(
+        const Duration(minutes: 1), (_) => unawaited(_sendClientTelemetry()));
+  }
+
+  Future<void> _sendClientTelemetry(
+      {String eventType = 'heartbeat', String? errorType}) async {
+    final sessionId = clientTelemetrySessionId;
+    final currentToken = token;
+    if (sessionId == null || currentToken == null) return;
+    final safeErrorType = errorType == null
+        ? null
+        : RegExp(r'[A-Za-z][A-Za-z0-9_.-]{0,99}')
+                .firstMatch(errorType)
+                ?.group(0) ??
+            'ClientError';
+    final payload = <String, dynamic>{
+      'session_id': sessionId,
+      'platform': defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
+      'app_version': '0.1.0+1',
+      'event_type': eventType,
+      'uptime_seconds': math.min(clientUptime.elapsed.inSeconds, 2678400),
+      'api_latency_ms': lastClientApiLatencyMs,
+      if (safeErrorType != null) 'error_type': safeErrorType,
+    };
+    final elapsed = Stopwatch()..start();
+    try {
+      var response = await http.post(Uri.parse('$apiBase/client-telemetry/'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $currentToken'
+          },
+          body: jsonEncode(payload));
+      if (response.statusCode == 401) {
+        final renewed = await _refreshAccessToken();
+        if (renewed != null) {
+          response = await http.post(Uri.parse('$apiBase/client-telemetry/'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $renewed'
+              },
+              body: jsonEncode(payload));
+        }
+      }
+      if (response.statusCode < 400) {
+        lastClientApiLatencyMs = elapsed.elapsedMilliseconds;
+      }
+    } catch (_) {
+      // Telemetry must not interrupt worker or employer tasks.
     }
   }
 
@@ -487,6 +611,90 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       if (mounted)
         ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Could not review this submission.')));
+      return;
+    }
+    if (decision == 'approve') {
+      final result = jsonDecode(response.body) as Map<String, dynamic>;
+      final message = result['payout_message'] as String? ??
+          'M-Pesa payout is being processed.';
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+    await _loadWorkspace();
+  }
+
+  Future<void> _submitWork(int id, String savedPayoutPhone) async {
+    final assignment = assignments.firstWhere((item) => item['id'] == id,
+        orElse: () => <String, dynamic>{});
+    final isMockPayment = assignment['payment_mode'] == 'mock';
+    final result = await showDialog<Map<String, String>>(
+        context: context,
+        builder: (dialogContext) {
+          final message = TextEditingController();
+          final deliverable = TextEditingController();
+          final payoutPhone = TextEditingController(text: savedPayoutPhone);
+          return AlertDialog(
+              title: const Text('Submit completed work'),
+              content: SingleChildScrollView(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextField(
+                    controller: message,
+                    minLines: 3,
+                    maxLines: 5,
+                    decoration: const InputDecoration(
+                        labelText: 'Work summary',
+                        hintText: 'Describe what you completed.')),
+                const SizedBox(height: 10),
+                TextField(
+                    controller: deliverable,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                        labelText: 'Deliverable link (optional)')),
+                const SizedBox(height: 10),
+                if (!isMockPayment)
+                  TextField(
+                    controller: payoutPhone,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                        labelText: 'M-Pesa payout number',
+                        hintText: '0712345678 or +254712345678',
+                        helperText:
+                            'Required for live M-Pesa payout after approval.'))
+              ])),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, {
+                          'message': message.text.trim(),
+                          'deliverable_url': deliverable.text.trim(),
+                          'payout_phone': payoutPhone.text.trim()
+                        }),
+                    child: const Text('Submit'))
+              ]);
+        });
+    if (result == null || (result['message'] ?? '').isEmpty) return;
+    if (!isMockPayment && (result['payout_phone'] ?? '').isEmpty) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'Add your M-Pesa number when submitting work so payment can be sent after approval.')));
+      return;
+    }
+    final response = await http.post(Uri.parse('$apiBase/submissions/'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token'
+        },
+        body: jsonEncode({'assignment': id, ...result}));
+    if (response.statusCode >= 400) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not submit work: ${response.body}')));
+      }
       return;
     }
     await _loadWorkspace();
@@ -553,6 +761,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final title = TextEditingController();
     final description = TextEditingController();
     final pay = TextEditingController();
+    final payerPhone = TextEditingController();
     int organization = orgs.first['organization'] as int;
     int category = categories.first['id'] as int;
     final values = await showDialog<List<dynamic>>(
@@ -577,6 +786,21 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           keyboardType: TextInputType.number,
                           decoration:
                               const InputDecoration(labelText: 'Pay (KES)')),
+                      if (paymentMode == 'mock')
+                        const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                                'Mock escrow records the full budget. No payment is sent; DWP admin review comes next.'))
+                      else
+                        TextField(
+                            controller: payerPhone,
+                            keyboardType: TextInputType.phone,
+                            decoration: InputDecoration(
+                                labelText: 'Employer M-Pesa number',
+                                hintText: '0712345678',
+                                helperText: paymentMode == 'daraja'
+                                    ? 'Required for live Daraja funding.'
+                                    : 'Payment setup is loading; a number may be required.')),
                       DropdownButtonFormField<int>(
                           value: organization,
                           decoration:
@@ -609,9 +833,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 description.text,
                                 pay.text,
                                 organization,
-                                category
+                                category,
+                                payerPhone.text.trim()
                               ]),
-                          child: const Text('Publish work'))
+                          child: Text(paymentMode == 'mock'
+                              ? 'Create and reserve mock budget'
+                              : 'Create work'))
                     ])));
     if (values == null || values[0].toString().trim().isEmpty || !mounted)
       return;
@@ -641,17 +868,88 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       return;
     }
     final createdListing = jsonDecode(response.body) as Map<String, dynamic>;
-    final published = await http.post(
-      Uri.parse('$apiBase/listings/${createdListing['id']}/publish/'),
-      headers: {'Authorization': 'Bearer $token'},
-    );
-    if (published.statusCode >= 400) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Work was saved, but could not be published.')));
+    final funded = await http.post(
+        Uri.parse('$apiBase/listings/${createdListing['id']}/fund/'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token'
+        },
+        body: jsonEncode({'phone_number': paymentMode == 'daraja' ? values[5] : ''}));
+    if (funded.statusCode >= 400) {
+      final error = jsonDecode(funded.body) as Map<String, dynamic>;
+      setState(() => employerSection = 'Projects');
+      await _loadWorkspace();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error['detail'] as String? ??
+              'Work was saved, but M-Pesa funding could not start.')));
       return;
     }
     setState(() => employerSection = 'Projects');
+    final funding = jsonDecode(funded.body) as Map<String, dynamic>;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(funding['detail'] as String? ??
+            (paymentMode == 'mock'
+                ? 'Mock funding recorded. No money moved.'
+                : 'M-Pesa prompt sent. Admin review follows successful funding.'))));
     await _loadWorkspace();
+  }
+
+  Future<void> _fundWork(int listingId) async {
+    final controller = TextEditingController();
+    final phone = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+                title: const Text('Fund work'),
+                content: paymentMode == 'mock'
+                    ? const Text(
+                        'Record the full budget as mock escrow. No payment is sent.')
+                    : TextField(
+                        controller: controller,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                            labelText: 'Employer M-Pesa number',
+                            hintText: '0712345678',
+                            helperText: 'Required for live Daraja funding.')),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialogContext),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () =>
+                          Navigator.pop(dialogContext, controller.text.trim()),
+                      child: Text(paymentMode == 'mock'
+                          ? 'Record mock escrow'
+                          : 'Continue'))
+                ]));
+    if (phone == null || !mounted) return;
+    try {
+      final response = await http.post(
+          Uri.parse('$apiBase/listings/$listingId/fund/'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token'
+          },
+          body: jsonEncode({'phone_number': paymentMode == 'daraja' ? phone : ''}));
+      final result = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode >= 400) {
+        throw Exception(result['detail'] as String? ??
+            (paymentMode == 'mock'
+                ? 'Could not record mock escrow.'
+                : 'Could not start M-Pesa funding.'));
+      }
+      await _loadWorkspace();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(result['detail'] as String? ??
+                (paymentMode == 'mock'
+                    ? 'Mock funding recorded. No money moved.'
+                    : 'M-Pesa prompt sent. Admin review follows successful funding.'))));
+      }
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+    }
   }
 
   Widget _workspaceView() {
@@ -720,8 +1018,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             e['organization_id'] != null &&
             orgIds.contains(e['organization_id']))
         .toList();
+    final isMockFinance = orgLedger.any((entry) => entry['is_mock'] == true);
     final personalWallets =
         wallets.where((w) => w['organization'] == null).toList();
+    final isMockLedger = ledger.any((entry) => entry['is_mock'] == true);
     final balance = personalWallets.isEmpty
         ? 'No wallet yet'
         : personalWallets
@@ -734,13 +1034,15 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final openListings =
         listings.where((l) => l.status == 'open').take(3).toList();
     final isWorkerOverview = tab == 1 && !employerMode;
-    final pageTitle = employerMode ? 'Employer dashboard' : tab == 2
-        ? 'My tasks'
-        : tab == 3
-            ? 'Applications'
-            : tab == 4
-                ? 'Earnings'
-                : 'Worker dashboard';
+    final pageTitle = employerMode
+        ? 'Employer dashboard'
+        : tab == 2
+            ? 'My tasks'
+            : tab == 3
+                ? 'Applications'
+                : tab == 4
+                    ? 'Earnings'
+                    : 'Worker dashboard';
     return RefreshIndicator(
         onRefresh: _loadWorkspace,
         child: ListView(
@@ -781,7 +1083,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                       color: Color(0xFFDBEAFE), fontSize: 11))
                             ]))),
                 Row(children: [
-                  Expanded(child: _metric('Earnings', balance)),
+                  Expanded(
+                      child: _metric(
+                          isMockLedger ? 'Simulated earnings' : 'Earnings',
+                          balance)),
                   const SizedBox(width: 6),
                   Expanded(
                       child: _metric(
@@ -830,8 +1135,71 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 else
                   ...ownAssignments.map((a) {
                     final item = findListing(a['listing']);
-                    return _workCard(item?.title ?? 'Assignment #${a['id']}',
-                        item?.company ?? 'Organization', a['status'] as String);
+                    final jobSubmissions = submissions
+                        .where(
+                            (submission) => submission['assignment'] == a['id'])
+                        .toList()
+                      ..sort((x, y) => (y['revision_number'] as int)
+                          .compareTo(x['revision_number'] as int));
+                    final latest =
+                        jobSubmissions.isEmpty ? null : jobSubmissions.first;
+                    final paymentStatus = a['payment_status'] == 'pending'
+                        ? 'M-Pesa payout processing'
+                        : a['payment_status'] == 'failed'
+                            ? 'Payout failed; reconciliation required'
+                            : a['payment_status'] == 'paid'
+                                ? 'Paid · ${a['payment_reference'] ?? ''}'
+                                : 'Not due';
+                    return Card(
+                        color: Colors.white,
+                        child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(item?.title ?? 'Assignment #${a['id']}'),
+                                  Text(
+                                      '${item?.company ?? 'Organization'} · ${a['status']}'),
+                                  const SizedBox(height: 5),
+                                  if ((item?.description ?? '').isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Text(item!.description,
+                                        style: const TextStyle(
+                                            color: Colors.black87,
+                                            fontSize: 13)),
+                                  ],
+                                  if ((item?.requirements ?? '').isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Text('Requirements: ${item!.requirements}',
+                                        style: const TextStyle(
+                                            color: Colors.black87,
+                                            fontSize: 12)),
+                                  ],
+                                  Text('Payment: $paymentStatus'),
+                                  if (latest != null) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                        'Latest submission: ${latest['message']}'),
+                                    if ((latest['deliverable_url'] as String?)
+                                            ?.isNotEmpty ==
+                                        true)
+                                      Text(latest['deliverable_url'] as String)
+                                  ],
+                                  if (['active', 'revision']
+                                      .contains(a['status']))
+                                    Align(
+                                        alignment: Alignment.centerRight,
+                                        child: TextButton.icon(
+                                            onPressed: () => _submitWork(
+                                                a['id'] as int,
+                                                a['payout_phone'] as String? ??
+                                                    ''),
+                                            icon: const Icon(Icons.upload_file),
+                                            label: Text(
+                                                a['status'] == 'revision'
+                                                    ? 'Resubmit work'
+                                                    : 'Submit completed work')))
+                                ])));
                   }),
               ] else if (tab == 3 && !employerMode) ...[
                 _sectionTitle('Applications'),
@@ -841,10 +1209,37 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 else
                   ...ownApplications.map((a) {
                     final item = findListing(a['listing']);
-                    return _workCard(
-                        item?.title ?? 'Opportunity #${a['listing']}',
-                        item?.company ?? 'Organization',
-                        a['status'] as String);
+                    final task = ownAssignments.firstWhere(
+                        (assignment) =>
+                            assignment['listing'] == a['listing'],
+                        orElse: () => <String, dynamic>{});
+                    return Card(
+                        color: Colors.white,
+                        child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 7),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      title: Text(item?.title ??
+                                          'Opportunity #${a['listing']}'),
+                                      subtitle: Text(
+                                          '${item?.company ?? 'Organization'} · ${a['status']}'),
+                                      trailing: Text(a['status'] as String)),
+                                  if (a['status'] == 'accepted' &&
+                                      task.isNotEmpty)
+                                    Align(
+                                        alignment: Alignment.centerRight,
+                                        child: TextButton.icon(
+                                            onPressed: () => setState(() {
+                                                  tab = 2;
+                                                }),
+                                            icon: const Icon(
+                                                Icons.open_in_new),
+                                            label: const Text('Open task')))
+                                ])));
                   }),
               ] else if (tab == 4 && !employerMode) ...[
                 Card(
@@ -1016,8 +1411,25 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       label: const Text('Create work post'))
                 ] else if (employerSection == 'Projects') ...[
                   _sectionTitle('Projects and milestones'),
-                  ...managedListings
-                      .map((l) => _workCard(l.title, l.company, l.status)),
+                  ...managedListings.map((l) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _workCard(
+                                l.title,
+                                '${l.company} · Budget ${l.escrowStatus ?? 'not funded'}',
+                                l.status),
+                            if (l.status == 'draft' &&
+                                (l.escrowStatus == null ||
+                                    l.escrowStatus == 'funding_failed'))
+                              Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton.icon(
+                                      onPressed: () => _fundWork(l.id),
+                                      icon: const Icon(
+                                          Icons.account_balance_wallet),
+                                      label: const Text(
+                                          'Fund & submit for admin review')))
+                          ])),
                   if (managedListings.isEmpty)
                     _emptyCard(
                         'No projects yet', 'Post work to start a project.')
@@ -1059,24 +1471,52 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                   else
                     ...submitted.map((a) {
                       final item = findListing(a['listing']);
+                      final latest = submissions
+                          .where((submission) =>
+                              submission['assignment'] == a['id'])
+                          .fold<Map<String, dynamic>?>(
+                              null,
+                              (best, current) => best == null ||
+                                      (current['revision_number'] as int) >
+                                          (best['revision_number'] as int)
+                                  ? current
+                                  : best);
                       return Card(
                           color: Colors.white,
-                          child: ListTile(
-                              title:
-                                  Text(item?.title ?? 'Assignment #${a['id']}'),
-                              subtitle: Text('Worker #${a['worker']}'),
-                              trailing: Wrap(children: [
-                                IconButton(
-                                    onPressed: () =>
-                                        _review(a['id'] as int, 'approve'),
-                                    icon: const Icon(Icons.check,
-                                        color: Colors.green)),
-                                IconButton(
-                                    onPressed: () =>
-                                        _review(a['id'] as int, 'revision'),
-                                    icon: const Icon(Icons.replay,
-                                        color: primaryBlue))
-                              ])));
+                          child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                        item?.title ?? 'Assignment #${a['id']}',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w700)),
+                                    Text('Worker #${a['worker']}'),
+                                    if (latest != null) ...[
+                                      const SizedBox(height: 6),
+                                      Text(latest['message'] as String),
+                                      if ((latest['deliverable_url'] as String?)
+                                              ?.isNotEmpty ==
+                                          true)
+                                        SelectableText(
+                                            latest['deliverable_url'] as String)
+                                    ],
+                                    Row(children: [
+                                      TextButton.icon(
+                                          onPressed: () => _review(
+                                              a['id'] as int, 'approve'),
+                                          icon: const Icon(Icons.check,
+                                              color: Colors.green),
+                                          label: const Text('Approve')),
+                                      TextButton.icon(
+                                          onPressed: () => _review(
+                                              a['id'] as int, 'revision'),
+                                          icon: const Icon(Icons.replay,
+                                              color: primaryBlue),
+                                          label: const Text('Request revision'))
+                                    ])
+                                  ])));
                     })
                 ] else if (employerSection == 'Workforce') ...[
                   _sectionTitle('Workforce'),
@@ -1094,12 +1534,45 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                   else
                     ...orgWallets.map((w) => _workCard(
                         w['currency'] as String,
-                        'Organization balance',
+                        isMockFinance
+                            ? 'Simulated organization balance; no money moved'
+                            : 'Organization balance',
                         NumberFormat.currency(
                                 locale: 'en_KE',
                                 name: w['currency'] as String,
                                 decimalDigits: 2)
                             .format((w['balance_minor'] as int) / 100))),
+                  _sectionTitle('Work payment status'),
+                  if (employerAssignments
+                      .where((a) => a['payment_status'] != 'not_due')
+                      .isEmpty)
+                    _emptyCard('No work payments due yet',
+                        'Approved submissions start an automatic M-Pesa payout.')
+                  else
+                    ...employerAssignments
+                        .where((a) => a['payment_status'] != 'not_due')
+                        .map((a) {
+                      final item = findListing(a['listing']);
+                      final paid = a['payment_status'] == 'paid';
+                      final paymentStatus = a['payment_status'] == 'pending'
+                          ? 'M-Pesa processing'
+                          : a['payment_status'] == 'failed'
+                              ? 'Payout failed'
+                              : 'Paid · ${a['payment_reference'] ?? ''}';
+                      return Card(
+                          color: Colors.white,
+                          child: ListTile(
+                              title:
+                                  Text(item?.title ?? 'Assignment #${a['id']}'),
+                              subtitle: Text(a['payment_mode'] == 'mock' && paid
+                                  ? '$paymentStatus; mock only, no money moved'
+                                  : paymentStatus),
+                              trailing: paid
+                                  ? const Icon(Icons.check_circle,
+                                      color: Colors.green)
+                                  : const Icon(Icons.schedule,
+                                      color: primaryBlue)));
+                    }),
                   _sectionTitle('Recent transactions'),
                   if (orgLedger.isEmpty)
                     _emptyCard('No transactions recorded',

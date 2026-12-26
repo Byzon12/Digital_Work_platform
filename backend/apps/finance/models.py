@@ -7,14 +7,67 @@ from apps.organizations.models import Organization
 class LedgerAccount(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="ledger_accounts")
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.PROTECT, related_name="ledger_accounts")
+    system_code = models.CharField(max_length=48, blank=True)
     currency = models.CharField(max_length=3)
     created_at = models.DateTimeField(auto_now_add=True)
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=(Q(user__isnull=False, organization__isnull=True) | Q(user__isnull=True, organization__isnull=False)), name="ledger_account_has_one_owner"),
+            models.CheckConstraint(condition=(Q(user__isnull=False, organization__isnull=True, system_code="") | Q(user__isnull=True, organization__isnull=False, system_code="") | Q(user__isnull=True, organization__isnull=True) & ~Q(system_code="")), name="ledger_account_has_one_owner"),
             models.UniqueConstraint(fields=["user", "currency"], condition=Q(user__isnull=False), name="unique_user_ledger_currency"),
             models.UniqueConstraint(fields=["organization", "currency"], condition=Q(organization__isnull=False), name="unique_org_ledger_currency"),
+            models.UniqueConstraint(fields=["system_code", "currency"], condition=~Q(system_code=""), name="unique_system_ledger_currency"),
         ]
+
+
+class ListingEscrow(models.Model):
+    class PaymentMode(models.TextChoices):
+        DARAJA = "daraja", "Daraja"
+        MOCK = "mock", "Mock simulation"
+
+    class Status(models.TextChoices):
+        FUNDING_PENDING = "funding_pending", "Waiting for employer payment"
+        FUNDING_FAILED = "funding_failed", "Employer funding failed"
+        HELD = "held", "Funded and held"
+        PAYOUT_PENDING = "payout_pending", "Worker payout processing"
+        PAID = "paid", "Worker paid"
+        PAYOUT_FAILED = "payout_failed", "Worker payout failed"
+        REFUND_PENDING = "refund_pending", "Employer refund processing"
+        REFUNDED = "refunded", "Employer refunded"
+        REFUND_FAILED = "refund_failed", "Employer refund failed"
+        REVIEW_REQUIRED = "review_required", "Provider reconciliation required"
+
+    listing = models.OneToOneField("marketplace.WorkListing", on_delete=models.PROTECT, related_name="escrow")
+    amount_minor = models.PositiveBigIntegerField()
+    currency = models.CharField(max_length=3, default="KES")
+    employer_phone = models.CharField(max_length=20, blank=True)
+    payment_mode = models.CharField(max_length=12, choices=PaymentMode.choices, default=PaymentMode.DARAJA)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.FUNDING_PENDING)
+    checkout_request_id = models.CharField(max_length=100, unique=True, null=True, blank=True)
+    merchant_request_id = models.CharField(max_length=100, blank=True)
+    funding_receipt = models.CharField(max_length=100, blank=True)
+    payout_conversation_id = models.CharField(max_length=100, unique=True, null=True, blank=True)
+    payout_reference = models.CharField(max_length=100, blank=True)
+    payout_phone = models.CharField(max_length=20, blank=True)
+    platform_fee_minor = models.PositiveBigIntegerField(default=0)
+    worker_amount_minor = models.PositiveBigIntegerField(default=0)
+    last_error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class ProviderEvent(models.Model):
+    provider = models.CharField(max_length=24, default="daraja")
+    event_key = models.CharField(max_length=160, unique=True)
+    event_type = models.CharField(max_length=48)
+    payload = models.JSONField(default=dict)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-received_at"]
 
 class LedgerTransaction(models.Model):
     class Kind(models.TextChoices):
@@ -28,6 +81,7 @@ class LedgerTransaction(models.Model):
     kind = models.CharField(max_length=24, choices=Kind.choices)
     currency = models.CharField(max_length=3)
     memo = models.CharField(max_length=240, blank=True)
+    is_mock = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     class Meta: ordering = ["-created_at"]
     def save(self, *args, **kwargs):

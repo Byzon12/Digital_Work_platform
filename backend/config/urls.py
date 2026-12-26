@@ -21,6 +21,7 @@ urlpatterns = [
     path("api/v1/auth/employer/token/", EmployerTokenView.as_view(), name="employer_token"),
     path("api/v1/auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
     path("api/v1/auth/token/blacklist/", TokenBlacklistView.as_view(), name="token_blacklist"),
+    path("api/v1/", include("apps.administration.client_urls")),
     path("api/v1/admin/", include("apps.administration.urls")),
     path("api/v1/", include("apps.accounts.urls")),
     path("api/v1/", include("apps.organizations.urls")),

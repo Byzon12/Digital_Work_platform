@@ -6,27 +6,109 @@ import time
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db import connection, transaction
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Avg, Count, F, Max, Q, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers, status
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.finance.models import LedgerEntry, LedgerTransaction
+from apps.finance.models import ListingEscrow
+from apps.finance import daraja
+from apps.finance.services import begin_refund, ensure_mock_funding
 from apps.marketplace.models import WorkListing
 from apps.organizations.models import Organization
 from apps.work.models import Application, Assignment
-from .models import AdminAuditEvent, AdminAuthAttempt
+from .models import AdminAuditEvent, AdminAuthAttempt, ClientTelemetryEvent, ClientTelemetrySession
 from .permissions import ALL_ADMIN_ROLES, ROLE_GROUPS, IsPlatformAdmin, IsStaffAccount, IsSuperAdmin
-from .serializers import AdminAuditEventSerializer
+from .serializers import AdminAuditEventSerializer, ClientTelemetryReportSerializer
 from .totp import verify_code
 
 
 def audit(request, action, target_type, target_id="", reason="", details=None):
     return AdminAuditEvent.objects.create(actor=request.user, action=action, target_type=target_type,
                                           target_id=str(target_id), reason=reason, details=details or {})
+
+
+def client_telemetry_snapshot(now=None):
+    now = now or timezone.now()
+    day_ago = now - timedelta(hours=24)
+    active_since = now - timedelta(minutes=3)
+    recent_sessions = ClientTelemetrySession.objects.filter(last_seen_at__gte=day_ago)
+    active_sessions = recent_sessions.filter(last_seen_at__gte=active_since)
+    groups = list(recent_sessions.values("platform", "account_type", "app_version").annotate(
+        sessions_seen_24h=Count("session_id"),
+        active_sessions=Count("session_id", filter=Q(last_seen_at__gte=active_since)),
+        average_api_latency_ms=Avg("api_latency_ms"),
+        average_uptime_seconds=Avg("uptime_seconds"),
+        last_seen_at=Max("last_seen_at"),
+    ).order_by("platform", "account_type", "app_version"))
+    for group in groups:
+        for metric in ("average_api_latency_ms", "average_uptime_seconds"):
+            if group[metric] is not None:
+                group[metric] = round(group[metric])
+    events = ClientTelemetryEvent.objects.filter(created_at__gte=day_ago)
+    recent_events = list(events.values("id", "platform", "account_type", "app_version", "event_type", "error_type", "created_at")[:12])
+    active_count = active_sessions.count()
+    status_value = "connected" if active_count else ("stale" if recent_sessions.exists() else "not_reporting")
+    return {
+        "status": status_value,
+        "active_sessions": active_count,
+        "sessions_seen_24h": recent_sessions.count(),
+        "crash_reports_24h": events.filter(event_type=ClientTelemetryEvent.EventType.CRASH).count(),
+        "errors_24h": events.filter(event_type=ClientTelemetryEvent.EventType.ERROR).count(),
+        "clients": groups,
+        "recent_events": recent_events,
+    }
+
+
+class ClientTelemetryView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "client_telemetry"
+
+    def post(self, request):
+        if request.user.account_type not in {"worker", "employer"}:
+            return Response({"detail": "Client telemetry is only available to worker and employer accounts."}, status=status.HTTP_403_FORBIDDEN)
+        serializer = ClientTelemetryReportSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        report = serializer.validated_data
+        now = timezone.now()
+        uptime = report["uptime_seconds"]
+        session, created = ClientTelemetrySession.objects.get_or_create(
+            session_id=report["session_id"],
+            defaults={
+                "platform": report["platform"],
+                "account_type": request.user.account_type,
+                "app_version": report["app_version"],
+                "started_at": now - timedelta(seconds=uptime),
+                "last_seen_at": now,
+                "uptime_seconds": uptime,
+                "api_latency_ms": report.get("api_latency_ms"),
+            },
+        )
+        if not created:
+            session.platform = report["platform"]
+            session.account_type = request.user.account_type
+            session.app_version = report["app_version"]
+            session.last_seen_at = now
+            session.uptime_seconds = max(session.uptime_seconds, uptime)
+            session.started_at = min(session.started_at, now - timedelta(seconds=uptime))
+            session.api_latency_ms = report.get("api_latency_ms")
+            session.save(update_fields=["platform", "account_type", "app_version", "last_seen_at", "uptime_seconds", "started_at", "api_latency_ms", "updated_at"])
+        if report["event_type"] != "heartbeat":
+            ClientTelemetryEvent.objects.create(
+                session=session,
+                platform=report["platform"],
+                account_type=request.user.account_type,
+                app_version=report["app_version"],
+                event_type=report["event_type"],
+                error_type=report["error_type"],
+            )
+        return Response({"accepted": True})
 
 
 class AdminMeView(APIView):
@@ -62,7 +144,7 @@ class AdminOverviewView(APIView):
             day = (timezone.localdate() - timedelta(days=offset)).isoformat()
             counts = by_day.get(day, {})
             growth_days.append({"date": day, "workers": counts.get("workers", 0), "employers": counts.get("employers", 0)})
-        revenue = LedgerEntry.objects.filter(transaction__kind=LedgerTransaction.Kind.PLATFORM_FEE).values("transaction__currency").annotate(total=Sum("credit_minor"))
+        revenue = LedgerEntry.objects.filter(transaction__kind=LedgerTransaction.Kind.PLATFORM_FEE, transaction__is_mock=False).values("transaction__currency").annotate(total=Sum("credit_minor"))
         pending_applications = Application.objects.filter(status=Application.Status.PENDING).count()
         submitted = Assignment.objects.filter(status=Assignment.Status.SUBMITTED).count()
         totals = {
@@ -81,7 +163,7 @@ class AdminOverviewView(APIView):
                          "jobs_30d": [{"day": day["date"], "total": jobs_by_date.get(day["date"], 0)} for day in growth_days],
                          "attention": {"unverified_organizations": totals["unverified_organizations"],
                                        "pending_applications": pending_applications, "submitted_work": submitted},
-                         "telemetry": {"available": False, "message": "Client sessions, uptime and latency require app instrumentation."}})
+                         "telemetry": client_telemetry_snapshot()})
 
 
 class AdminUserSerializer(serializers.ModelSerializer):
@@ -272,13 +354,53 @@ class AdminOrganizationActionView(APIView):
 
 class AdminListingSerializer(serializers.ModelSerializer):
     organization_name = serializers.CharField(source="organization.name", read_only=True)
+    escrow_status = serializers.SerializerMethodField()
+    escrow_payment_mode = serializers.SerializerMethodField()
+    can_reopen = serializers.SerializerMethodField()
     class Meta:
         model = WorkListing
-        fields = ["id", "title", "organization_name", "status", "currency", "compensation_minor", "created_at", "updated_at"]
+        fields = ["id", "title", "organization_name", "status", "currency", "compensation_minor", "escrow_status", "escrow_payment_mode", "can_reopen", "created_at", "updated_at"]
+
+    def get_escrow_status(self, listing):
+        try:
+            return listing.escrow.status
+        except ListingEscrow.DoesNotExist:
+            return None
+
+    def get_escrow_payment_mode(self, listing):
+        try:
+            return listing.escrow.payment_mode
+        except ListingEscrow.DoesNotExist:
+            return None
+
+    def get_can_reopen(self, listing):
+        if listing.status == WorkListing.Status.PAUSED:
+            try:
+                escrow = listing.escrow
+            except ListingEscrow.DoesNotExist:
+                escrow = None
+            if escrow and escrow.status == ListingEscrow.Status.HELD:
+                return True
+            if escrow and escrow.status not in [ListingEscrow.Status.FUNDING_PENDING, ListingEscrow.Status.FUNDING_FAILED]:
+                return False
+            try:
+                return daraja.payment_mode() == ListingEscrow.PaymentMode.MOCK
+            except daraja.DarajaError:
+                return False
+        if listing.status != WorkListing.Status.CLOSED:
+            return False
+        try:
+            if listing.escrow.status != ListingEscrow.Status.HELD:
+                return False
+        except ListingEscrow.DoesNotExist:
+            return False
+        return AdminAuditEvent.objects.filter(
+            target_type="listing", target_id=str(listing.pk), action="listing.approve"
+        ).exists()
 
 
 class AdminListingListView(generics.ListAPIView):
-    admin_roles = {"support_admin"}
+    admin_roles = {"support_admin", "super_admin"}
     serializer_class = AdminListingSerializer
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     search_fields = ["title", "organization__name", "description"]
@@ -288,7 +410,7 @@ class AdminListingListView(generics.ListAPIView):
 
 
 class AdminListingActionView(APIView):
-    admin_roles = {"support_admin"}
+    admin_roles = {"support_admin", "super_admin"}
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, pk):
@@ -298,12 +420,73 @@ class AdminListingActionView(APIView):
             return Response(status=status.HTTP_404_NOT_FOUND)
         action, reason = request.data.get("action"), str(request.data.get("reason", "")).strip()
         transitions = {"pause": WorkListing.Status.PAUSED, "close": WorkListing.Status.CLOSED, "reopen": WorkListing.Status.OPEN}
-        if action not in transitions or not reason:
-            return Response({"detail": "Choose pause, close or reopen and provide a reason."}, status=status.HTTP_400_BAD_REQUEST)
-        listing.status = transitions[action]
+        if action in {"approve", "reject", *transitions.keys()} and not reason:
+            return Response({"detail": "An administrative reason is required."}, status=status.HTTP_400_BAD_REQUEST)
+        escrow = getattr(listing, "escrow", None)
+        if action == "approve":
+            if listing.status != WorkListing.Status.PENDING_REVIEW:
+                return Response({"detail": "Only work awaiting admin review can be approved."}, status=status.HTTP_400_BAD_REQUEST)
+            if not escrow or escrow.status != ListingEscrow.Status.HELD:
+                return Response({"detail": "Only fully funded work can be approved for workers."}, status=status.HTTP_400_BAD_REQUEST)
+            listing.status = WorkListing.Status.OPEN
+        elif action == "reject":
+            if listing.status != WorkListing.Status.PENDING_REVIEW:
+                return Response({"detail": "Only work awaiting admin review can be rejected."}, status=status.HTTP_400_BAD_REQUEST)
+            if not escrow or escrow.status != ListingEscrow.Status.HELD:
+                return Response({"detail": "Only funded work can be rejected through this action."}, status=status.HTTP_400_BAD_REQUEST)
+            listing.status = WorkListing.Status.REJECTED
+        elif action in transitions:
+            if action == "reopen":
+                if listing.status == WorkListing.Status.PENDING_REVIEW:
+                    return Response({"detail": "This work is awaiting admin review. Use Approve to publish it."}, status=status.HTTP_400_BAD_REQUEST)
+                if listing.status == WorkListing.Status.OPEN:
+                    return Response({"detail": "This work is already open."}, status=status.HTTP_400_BAD_REQUEST)
+                if listing.status == WorkListing.Status.CLOSED:
+                    previously_approved = AdminAuditEvent.objects.filter(
+                        target_type="listing", target_id=str(listing.pk), action="listing.approve"
+                    ).exists()
+                    if not previously_approved:
+                        return Response({"detail": "Closed work can be reopened only after prior admin approval and while its full escrow is still held. Pending-review work must be approved first."}, status=status.HTTP_400_BAD_REQUEST)
+                elif listing.status != WorkListing.Status.PAUSED:
+                    return Response({"detail": "Only paused or previously approved, closed work can be reopened."}, status=status.HTTP_400_BAD_REQUEST)
+                if not escrow or escrow.status != ListingEscrow.Status.HELD:
+                    mock_mode = False
+                    try:
+                        mock_mode = daraja.payment_mode() == ListingEscrow.PaymentMode.MOCK
+                    except daraja.DarajaError:
+                        pass
+                    can_complete_mock_escrow = listing.status == WorkListing.Status.PAUSED and (
+                        not escrow or escrow.status in [ListingEscrow.Status.FUNDING_PENDING, ListingEscrow.Status.FUNDING_FAILED]
+                    )
+                    if mock_mode and can_complete_mock_escrow:
+                        funded, funding_detail = ensure_mock_funding(listing)
+                        if not funded:
+                            escrow_status = escrow.status if escrow else "missing"
+                            return Response({"detail": funding_detail, "escrow_status": escrow_status, "payment_mode": escrow.payment_mode if escrow else None}, status=status.HTTP_400_BAD_REQUEST)
+                        escrow = ListingEscrow.objects.get(listing=listing)
+                    else:
+                        escrow_status = escrow.status if escrow else "missing"
+                        payment_mode = escrow.payment_mode if escrow else None
+                        if payment_mode == ListingEscrow.PaymentMode.MOCK and escrow_status in [ListingEscrow.Status.PAID, ListingEscrow.Status.REFUNDED]:
+                            detail = "This mock escrow is settled and cannot fund another round of work. Create a new listing; no real payment was moved."
+                        elif listing.status == WorkListing.Status.CLOSED:
+                            detail = f"This closed listing's escrow is {escrow_status}. Reopening needs its full budget held; settled or missing budgets need a new listing."
+                        else:
+                            detail = f"This listing's escrow is {escrow_status}. Reopen requires a held budget; paid or refunded budgets need new work, and missing or failed budgets need funding."
+                        return Response({"detail": detail, "escrow_status": escrow_status, "payment_mode": payment_mode}, status=status.HTTP_400_BAD_REQUEST)
+            listing.status = transitions[action]
+        else:
+            return Response({"detail": "Choose approve, reject, pause, close or reopen and provide a reason."}, status=status.HTTP_400_BAD_REQUEST)
         listing.save(update_fields=["status", "updated_at"])
         audit(request, f"listing.{action}", "listing", pk, reason)
-        return Response(AdminListingSerializer(listing).data)
+        refund_started = None
+        refund_message = ""
+        if action == "reject":
+            refund_started, refund_message = begin_refund(escrow)
+            escrow.refresh_from_db()
+        response = AdminListingSerializer(listing).data
+        response.update({"refund_started": refund_started, "refund_message": refund_message})
+        return Response(response, status=status.HTTP_202_ACCEPTED if action == "reject" else status.HTTP_200_OK)
 
 
 class AdminTransactionSerializer(serializers.ModelSerializer):
@@ -311,12 +494,17 @@ class AdminTransactionSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(source="transaction.reference", read_only=True)
     currency = serializers.CharField(source="transaction.currency", read_only=True)
     memo = serializers.CharField(source="transaction.memo", read_only=True)
+    is_mock = serializers.BooleanField(source="transaction.is_mock", read_only=True)
     owner = serializers.SerializerMethodField()
     class Meta:
         model = LedgerEntry
-        fields = ["id", "reference", "kind", "currency", "memo", "owner", "debit_minor", "credit_minor", "created_at"]
+        fields = ["id", "reference", "kind", "currency", "memo", "is_mock", "owner", "debit_minor", "credit_minor", "created_at"]
     def get_owner(self, obj):
-        return obj.account.user.display_name if obj.account.user_id else obj.account.organization.name
+        if obj.account.user_id:
+            return obj.account.user.display_name
+        if obj.account.organization_id:
+            return obj.account.organization.name
+        return f"DWP system · {obj.account.system_code}"
 
 
 class AdminTransactionListView(generics.ListAPIView):
@@ -324,7 +512,7 @@ class AdminTransactionListView(generics.ListAPIView):
     serializer_class = AdminTransactionSerializer
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
     search_fields = ["transaction__reference", "transaction__memo"]
-    filterset_fields = ["transaction__kind", "transaction__currency"]
+    filterset_fields = ["transaction__kind", "transaction__currency", "transaction__is_mock"]
     queryset = LedgerEntry.objects.select_related("transaction", "account__user", "account__organization").order_by("-created_at")
 
 
@@ -360,7 +548,8 @@ class AdminHealthView(APIView):
             services.append({"name": "Redis", "status": "operational" if healthy else "degraded", "latency_ms": round((timezone.now() - started).total_seconds() * 1000)})
         except Exception:
             services.append({"name": "Redis", "status": "degraded", "latency_ms": None})
-        return Response({"services": services, "client_telemetry": "unavailable", "checked_at": timezone.now()})
+        checked_at = timezone.now()
+        return Response({"services": services, "client_telemetry": client_telemetry_snapshot(checked_at), "checked_at": checked_at})
 
 
 class AdminSystemOperationsView(APIView):
@@ -436,6 +625,7 @@ class AdminSystemOperationsView(APIView):
 
         now = timezone.now()
         day_ago = now - timedelta(hours=24)
+        client_telemetry = client_telemetry_snapshot(now)
         attempts = AdminAuthAttempt.objects.filter(created_at__gte=day_ago)
         recent_auth = list(attempts.values("id", "identifier_hint", "outcome", "reason", "created_at",
                                            actor_name=F("actor__display_name"))[:12])
@@ -457,7 +647,8 @@ class AdminSystemOperationsView(APIView):
             "access": {"active_staff": User.objects.filter(is_staff=True, is_active=True).count(),
                        "active_super_admins": User.objects.filter(is_staff=True, is_superuser=True, is_active=True).count()},
             "recent_audit": recent_audit,
-            "capabilities": {"client_telemetry": "not_configured", "host_metrics": "not_configured",
+            "client_telemetry": client_telemetry,
+            "capabilities": {"client_telemetry": client_telemetry["status"], "host_metrics": "not_configured",
                              "backup_provider": "not_configured", "database_changes": "read_only"},
         })
 

@@ -6,6 +6,8 @@ from rest_framework.views import APIView
 from apps.marketplace.models import WorkListing
 from apps.organizations.models import Membership
 from apps.accounts.permissions import EmployerWritesOnly, IsEmployerAccount, WorkerWritesOnly
+from apps.finance.models import ListingEscrow
+from apps.finance.services import begin_worker_payout
 from .models import Application, Assignment, AssignmentEvent, Submission
 from .serializers import ApplicationSerializer, AssignmentEventSerializer, AssignmentSerializer, SubmissionSerializer
 
@@ -32,13 +34,24 @@ class ApplicationDecisionView(APIView):
         decision = request.data.get("decision")
         if decision not in [Application.Status.ACCEPTED, Application.Status.DECLINED]:
             return Response({"detail": "Decision must be accepted or declined."}, status=400)
+        if decision == Application.Status.ACCEPTED:
+            try:
+                escrow = app.listing.escrow
+            except ListingEscrow.DoesNotExist:
+                return Response({"detail": "This work has no funded escrow."}, status=400)
+            if escrow.status != ListingEscrow.Status.HELD:
+                return Response({"detail": "This work budget is not available for assignment.", "escrow_status": escrow.status}, status=400)
+            if Assignment.objects.filter(listing=app.listing).exists():
+                return Response({"detail": "The funded work budget is already assigned to a worker."}, status=409)
         with transaction.atomic():
             app.status = decision
             app.save(update_fields=["status"])
             if decision == Application.Status.ACCEPTED:
-                assignment, created = Assignment.objects.get_or_create(listing=app.listing, worker=app.worker, defaults={"assigned_by": request.user, "application": app})
+                assignment, created = Assignment.objects.get_or_create(listing=app.listing, worker=app.worker, defaults={"assigned_by": request.user, "application": app, "payout_phone": app.payout_phone})
                 if created:
                     AssignmentEvent.objects.create(assignment=assignment, actor=request.user, to_status=assignment.status, note="Application accepted")
+                app.listing.status = WorkListing.Status.CLOSED
+                app.listing.save(update_fields=["status", "updated_at"])
         return Response(ApplicationSerializer(app).data)
 
 class AssignmentListCreateView(generics.ListCreateAPIView):
@@ -49,6 +62,8 @@ class AssignmentListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         assignment = serializer.save(assigned_by=self.request.user)
         AssignmentEvent.objects.create(assignment=assignment, actor=self.request.user, to_status=assignment.status, note="Managed assignment created")
+        assignment.listing.status = WorkListing.Status.CLOSED
+        assignment.listing.save(update_fields=["status", "updated_at"])
 
 class SubmissionListCreateView(generics.ListCreateAPIView):
     serializer_class = SubmissionSerializer
@@ -76,9 +91,27 @@ class AssignmentReviewView(APIView):
         if decision not in mapping: return Response({"detail": "Decision must be approve, revision, or dispute."}, status=400)
         previous = assignment.status
         assignment.status = mapping[decision]
-        assignment.save(update_fields=["status", "updated_at"])
+        update_fields = ["status", "updated_at"]
+        if decision == "approve":
+            assignment.payment_status = Assignment.PaymentStatus.PENDING
+            update_fields.append("payment_status")
+        assignment.save(update_fields=update_fields)
         AssignmentEvent.objects.create(assignment=assignment, actor=request.user, from_status=previous, to_status=assignment.status, note=str(request.data.get("note", ""))[:2000])
+        if decision == "approve":
+            payout_started, payout_message = begin_worker_payout(assignment)
+            assignment.refresh_from_db()
+            return Response({
+                "assignment": AssignmentSerializer(assignment, context={"request": request}).data,
+                "payout_started": payout_started,
+                "payout_message": payout_message,
+                "split": {"worker_percent": 75, "platform_percent": 25},
+            }, status=202)
         return Response(AssignmentSerializer(assignment, context={"request": request}).data)
+
+class AssignmentPaymentView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsEmployerAccount]
+    def post(self, request, pk):
+        return Response({"detail": "Manual payment recording is disabled. Payment status is set only by a verified M-Pesa callback."}, status=status.HTTP_410_GONE)
 
 class AssignmentHistoryView(generics.ListAPIView):
     serializer_class = AssignmentEventSerializer

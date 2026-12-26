@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from django.core.exceptions import ObjectDoesNotExist
 from apps.organizations.models import Membership
 from .models import Category, WorkListing
 
@@ -10,10 +11,24 @@ class CategorySerializer(serializers.ModelSerializer):
 class WorkListingSerializer(serializers.ModelSerializer):
     organization_name = serializers.CharField(source="organization.name", read_only=True)
     created_by = serializers.PrimaryKeyRelatedField(read_only=True)
+    escrow_status = serializers.SerializerMethodField()
+    escrow_payment_mode = serializers.SerializerMethodField()
     class Meta:
         model = WorkListing
-        fields = ["id", "organization", "organization_name", "created_by", "category", "title", "description", "requirements", "compensation_minor", "currency", "access_mode", "work_mode", "location", "deadline", "status", "created_at", "updated_at"]
+        fields = ["id", "organization", "organization_name", "created_by", "category", "title", "description", "requirements", "compensation_minor", "currency", "access_mode", "work_mode", "location", "deadline", "status", "escrow_status", "escrow_payment_mode", "created_at", "updated_at"]
         read_only_fields = ["id", "created_by", "status", "created_at", "updated_at"]
+
+    def get_escrow_status(self, listing):
+        try:
+            return listing.escrow.status
+        except ObjectDoesNotExist:
+            return None
+
+    def get_escrow_payment_mode(self, listing):
+        try:
+            return listing.escrow.payment_mode
+        except ObjectDoesNotExist:
+            return None
     def validate(self, attrs):
         request = self.context["request"]
         org = attrs.get("organization", getattr(self.instance, "organization", None))

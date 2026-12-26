@@ -11,6 +11,7 @@ class Application(models.Model):
     listing = models.ForeignKey(WorkListing, on_delete=models.PROTECT, related_name="applications")
     worker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="work_applications")
     proposal = models.TextField(blank=True)
+    payout_phone = models.CharField(max_length=20, blank=True, default="")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
     created_at = models.DateTimeField(auto_now_add=True)
     class Meta:
@@ -25,15 +26,26 @@ class Assignment(models.Model):
         APPROVED = "approved", "Approved"
         CANCELLED = "cancelled", "Cancelled"
         DISPUTED = "disputed", "Disputed"
+    class PaymentStatus(models.TextChoices):
+        NOT_DUE = "not_due", "Not due"
+        PENDING = "pending", "Awaiting payment"
+        FAILED = "failed", "Payment failed; reconciliation needed"
+        PAID = "paid", "Payment recorded"
     listing = models.ForeignKey(WorkListing, on_delete=models.PROTECT, related_name="assignments")
     worker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="assignments")
     assigned_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="made_assignments")
     application = models.OneToOneField(Application, null=True, blank=True, on_delete=models.PROTECT, related_name="assignment")
+    payout_phone = models.CharField(max_length=20, blank=True, default="")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    payment_status = models.CharField(max_length=12, choices=PaymentStatus.choices, default=PaymentStatus.NOT_DUE)
+    payment_reference = models.CharField(max_length=160, blank=True)
+    payment_updated_at = models.DateTimeField(null=True, blank=True)
+    payment_updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="recorded_work_payments")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     class Meta:
         constraints = [models.UniqueConstraint(fields=["listing", "worker"], name="unique_listing_assignment_worker")]
+        ordering = ["-created_at"]
 
 class Submission(models.Model):
     assignment = models.ForeignKey(Assignment, on_delete=models.PROTECT, related_name="submissions")

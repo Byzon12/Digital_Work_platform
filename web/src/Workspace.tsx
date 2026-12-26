@@ -3,22 +3,60 @@ import { ArrowLeft, Bell, BriefcaseBusiness, Check, CircleHelp, ClipboardList, C
 
 const API = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
 type Page<T> = { results: T[]; count: number };
-type Listing = { id: number; title: string; organization_name: string; compensation_minor: number; currency: string; status: string; deadline: string | null };
+type Listing = { id: number; title: string; description: string; requirements: string; organization_name: string; compensation_minor: number; currency: string; status: string; escrow_status: string | null; escrow_payment_mode: string | null; deadline: string | null };
 type Application = { id: number; listing: number; worker: number; status: string; created_at: string };
-type Assignment = { id: number; listing: number; worker: number; status: string; updated_at: string };
+type Assignment = { id: number; listing: number; worker: number; status: string; payment_status: string; payment_reference: string; payment_mode: string | null; worker_amount_minor: number; platform_fee_minor: number; payout_phone: string; payment_updated_at: string | null; updated_at: string };
+type Submission = { id: number; assignment: number; worker: number; message: string; deliverable_url: string; revision_number: number; created_at: string };
 type Wallet = { id: number; currency: string; balance_minor: number; organization: number | null };
 type Membership = { id: number; organization: number; organization_name: string; role: string; is_active: boolean };
-type LedgerEntry = { id: number; kind: string; currency: string; memo: string; debit_minor: number; credit_minor: number; organization_id?: number | null; created_at: string };
+type LedgerEntry = { id: number; kind: string; currency: string; memo: string; is_mock: boolean; debit_minor: number; credit_minor: number; organization_id?: number | null; created_at: string };
 type User = { id: number; display_name: string; username: string };
 type Props = { token: string; user: User | null; initialRole: 'worker' | 'employer'; onBack: () => void; onPost: () => void; onLogout: () => void; onNotice: (message: string) => void };
 
+let refreshInFlight: Promise<string | null> | null = null;
+async function refreshWorkspaceAccessToken() {
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      const refreshToken = localStorage.getItem('dwp.refresh');
+      if (!refreshToken) return null;
+      const response = await fetch(`${API}/auth/token/refresh/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh: refreshToken }) });
+      if (!response.ok) return null;
+      const pair = await response.json() as { access: string; refresh?: string };
+      localStorage.setItem('dwp.access', pair.access);
+      if (pair.refresh) localStorage.setItem('dwp.refresh', pair.refresh);
+      return pair.access;
+    })().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+async function authorizedFetch(path: string, token: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${localStorage.getItem('dwp.access') || token}`);
+  let response = await fetch(`${API}${path}`, { ...init, headers });
+  if (response.status === 401) {
+    const accessToken = await refreshWorkspaceAccessToken();
+    if (accessToken) {
+      headers.set('Authorization', `Bearer ${accessToken}`);
+      response = await fetch(`${API}${path}`, { ...init, headers });
+    }
+  }
+  return response;
+}
 async function get<T>(path: string, token: string): Promise<T> {
-  const response = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!response.ok) throw new Error('Workspace data could not be loaded. Please try again.');
+  const response = await authorizedFetch(path, token);
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    const detail = payload.detail ?? payload.message ?? `${response.status} ${response.statusText}`;
+    throw new Error(`${path}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`);
+  }
   return response.json() as Promise<T>;
 }
+async function tryGet<T>(path: string, token: string): Promise<{ value?: T; error?: string }> {
+  try { return { value: await get<T>(path, token) }; }
+  catch (e) { return { error: e instanceof Error ? e.message : `${path}: request failed` }; }
+}
 async function post<T>(path: string, token: string, body: object): Promise<T> {
-  const response = await fetch(`${API}${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const response = await authorizedFetch(path, token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(result.detail ?? 'That action could not be completed.'); }
   return response.json() as Promise<T>;
 }
@@ -27,7 +65,23 @@ function amount(value: number, currency: string) {
   return new Intl.NumberFormat('en-KE', { style: 'currency', currency, maximumFractionDigits: digits }).format(value / (10 ** digits));
 }
 
-function WorkerDashboard({ user, listings, assignments, applications, wallets, ledger, onBack, onLogout }: { user: User | null; listings: Listing[]; assignments: Assignment[]; applications: Application[]; wallets: Wallet[]; ledger: LedgerEntry[]; onBack: () => void; onLogout: () => void }) {
+function WorkerAssignmentCard({ job, title, organization, description, requirements, submission, onSubmit }: { job: Assignment; title: string; organization: string; description?: string; requirements?: string; submission?: Submission; onSubmit: (id: number, message: string, url: string, payoutPhone: string) => Promise<void> }) {
+  const [message, setMessage] = useState('');
+  const [url, setUrl] = useState('');
+  const [payoutPhone, setPayoutPhone] = useState(job.payout_phone ?? '');
+  const [busy, setBusy] = useState(false);
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!message.trim()) return;
+    setBusy(true);
+    try { await onSubmit(job.id, message.trim(), url.trim(), payoutPhone.trim()); setMessage(''); setUrl(''); }
+    finally { setBusy(false); }
+  }
+  const payment = job.payment_status === 'pending' ? `M-Pesa processing · your 75% share ${amount(job.worker_amount_minor, 'KES')}` : job.payment_status === 'failed' ? 'Payout failed; reconciliation required' : job.payment_status === 'paid' ? (job.payment_mode === 'mock' ? 'Mock payout recorded; no money sent' : `Paid · ${job.payment_reference}`) : 'Not due';
+  return <article className="worker-opportunity worker-task-card"><span className="worker-opportunity-icon"><ClipboardList size={17}/></span><span className="worker-opportunity-copy"><b>{title}</b><small>{organization}</small></span><b className="worker-opportunity-pay">{job.status}</b><p className="task-brief">{description || "No additional task instructions were provided."}</p>{requirements && <p className="task-requirements"><b>Requirements:</b> {requirements}</p>}<p>Payment: <strong>{payment}</strong></p>{submission && <div className="task-submission"><b>Latest submission</b><p>{submission.message}</p>{submission.deliverable_url && <a href={submission.deliverable_url} target="_blank" rel="noreferrer">Open deliverable</a>}</div>}{['active', 'revision'].includes(job.status) && <form className="task-submit-form" onSubmit={submit}><label>Work summary<textarea required value={message} onChange={event => setMessage(event.target.value)} placeholder="Describe the work you completed."/></label><label>Deliverable link (optional)<input type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://…"/></label><label>M-Pesa payout number<input required={job.payment_mode === 'daraja'} type="tel" value={payoutPhone} onChange={event => setPayoutPhone(event.target.value)} placeholder="0712345678 or +254712345678"/></label><small>{job.payment_mode === 'mock' ? 'Mock payment only: no money will be sent.' : 'Required for live M-Pesa payout after approval.'}</small><button className="primary-button" disabled={busy}>{busy ? 'Submitting…' : job.status === 'revision' ? 'Resubmit work' : 'Submit work'}</button></form>}</article>;
+}
+
+function WorkerDashboard({ user, listings, assignments, applications, submissions, wallets, ledger, onBack, onLogout, onSubmit }: { user: User | null; listings: Listing[]; assignments: Assignment[]; applications: Application[]; submissions: Submission[]; wallets: Wallet[]; ledger: LedgerEntry[]; onBack: () => void; onLogout: () => void; onSubmit: (id: number, message: string, url: string, payoutPhone: string) => Promise<void> }) {
   const [section, setSection] = useState('Overview');
   const openListings = listings.filter(x => x.status === 'open').slice(0, 3);
   const ownWallets = wallets.filter(x => x.organization == null);
@@ -52,14 +106,14 @@ function WorkerDashboard({ user, listings, assignments, applications, wallets, l
   const listingMap = new Map(listings.map(x => [x.id, x]));
   const activeContent = section === 'Overview' ? <>
     <div className="worker-welcome"><h2>Welcome back!</h2><p>Discover your next opportunity.</p></div>
-    <div className="worker-metrics"><article><span>Earnings</span><b>{earnings}</b></article><article><span>Active tasks</span><b>{activeAssignments.length}</b></article><article title="The current API does not provide a scored accuracy metric."><span>Accuracy</span><b>Not rated</b></article></div>
+    <div className="worker-metrics"><article><span>{ledger.some(e => e.is_mock) ? 'Simulated earnings' : 'Earnings'}</span><b>{earnings}</b></article><article><span>Active tasks</span><b>{activeAssignments.length}</b></article><article title="The current API does not provide a scored accuracy metric."><span>Accuracy</span><b>Not rated</b></article></div>
     <section className="worker-section"><h2>Recommended opportunities</h2>{openListings.length ? openListings.map(item => <button className="worker-opportunity" key={item.id} onClick={onBack}><span className="worker-opportunity-icon"><BriefcaseBusiness size={17}/></span><span className="worker-opportunity-copy"><b>{item.title}</b><small>{item.organization_name}</small></span><b className="worker-opportunity-pay">{amount(item.compensation_minor, item.currency)}</b></button>) : <div className="worker-empty">No open opportunities right now. Check again soon.</div>}</section>
     <EarningsChart bars={bars} maxBar={maxBar} currency={chartCurrency}/>
-  </> : section === 'My tasks' ? <section className="worker-section"><h2>My tasks</h2>{ownAssignments.length ? ownAssignments.map(job => <div className="worker-opportunity" key={job.id}><span className="worker-opportunity-icon"><ClipboardList size={17}/></span><span className="worker-opportunity-copy"><b>{listingMap.get(job.listing)?.title ?? `Assignment #${job.id}`}</b><small>{listingMap.get(job.listing)?.organization_name ?? 'Organization'}</small></span><b className="worker-opportunity-pay">{job.status}</b></div>) : <div className="worker-empty">Your assigned work will appear here.</div>}</section> : section === 'Applications' ? <section className="worker-section"><h2>Applications</h2>{ownApplications.length ? ownApplications.map(app => <div className="worker-opportunity" key={app.id}><span className="worker-opportunity-icon"><FileText size={17}/></span><span className="worker-opportunity-copy"><b>{listingMap.get(app.listing)?.title ?? `Opportunity #${app.listing}`}</b><small>Applied {new Date(app.created_at).toLocaleDateString()}</small></span><b className="worker-opportunity-pay">{app.status}</b></div>) : <div className="worker-empty">Your submitted applications will appear here.</div>}</section> : section === 'Earnings' ? <><div className="worker-metrics worker-metrics-single"><article><span>Available balance</span><b>{earnings}</b></article></div><EarningsChart bars={bars} maxBar={maxBar} currency={chartCurrency}/></> : section === 'Messages' || section === 'Profile' || section === 'Settings' ? <section className="worker-section"><h2>{section}</h2><div className="worker-empty">This {section.toLowerCase()} area is not available yet.</div></section> : <section className="worker-section"><h2>Find work</h2>{openListings.length ? openListings.map(item => <button className="worker-opportunity" key={item.id} onClick={onBack}><span className="worker-opportunity-icon"><BriefcaseBusiness size={17}/></span><span className="worker-opportunity-copy"><b>{item.title}</b><small>{item.organization_name}</small></span><b className="worker-opportunity-pay">{amount(item.compensation_minor, item.currency)}</b></button>) : <div className="worker-empty">No open opportunities right now.</div>}</section>;
+  </> : section === 'My tasks' ? <section className="worker-section"><h2>My tasks</h2>{ownAssignments.length ? ownAssignments.map(job => <WorkerAssignmentCard key={job.id} job={job} title={listingMap.get(job.listing)?.title ?? `Assignment #${job.id}`} organization={listingMap.get(job.listing)?.organization_name ?? 'Organization'} description={listingMap.get(job.listing)?.description} requirements={listingMap.get(job.listing)?.requirements} submission={submissions.filter(item => item.assignment === job.id).sort((a, b) => b.revision_number - a.revision_number)[0]} onSubmit={onSubmit}/>) : <div className="worker-empty">Your assigned work will appear here.</div>}</section> : section === 'Applications' ? <section className="worker-section"><h2>Applications</h2>{ownApplications.length ? ownApplications.map(app => <div className="worker-opportunity" key={app.id}><span className="worker-opportunity-icon"><FileText size={17}/></span><span className="worker-opportunity-copy"><b>{listingMap.get(app.listing)?.title ?? `Opportunity #${app.listing}`}</b><small>Applied {new Date(app.created_at).toLocaleDateString()}</small></span><b className="worker-opportunity-pay">{app.status}</b>{app.status === 'accepted' && ownAssignments.some(job => job.listing === app.listing) && <button className="task-open-button" onClick={() => setSection('My tasks')}>Open task</button>}</div>) : <div className="worker-empty">Your submitted applications will appear here.</div>}</section> : section === 'Earnings' ? <><div className="worker-metrics worker-metrics-single"><article><span>{ledger.some(e => e.is_mock) ? 'Simulated balance' : 'Available balance'}</span><b>{earnings}</b></article></div><section className="worker-section"><h2>Payment tracking</h2>{ownAssignments.filter(job => job.payment_status !== 'not_due').map(job => <p key={job.id}>{listingMap.get(job.listing)?.title ?? `Assignment #${job.id}`}: {job.payment_status === 'paid' ? (job.payment_mode === 'mock' ? 'Mock payout recorded; no money sent' : `Recorded paid (${job.payment_reference})`) : 'M-Pesa payout processing or reconciliation'}</p>)}</section><EarningsChart bars={bars} maxBar={maxBar} currency={chartCurrency}/></> : section === 'Messages' || section === 'Profile' || section === 'Settings' ? <section className="worker-section"><h2>{section}</h2><div className="worker-empty">This {section.toLowerCase()} area is not available yet.</div></section> : <section className="worker-section"><h2>Find work</h2>{openListings.length ? openListings.map(item => <button className="worker-opportunity" key={item.id} onClick={onBack}><span className="worker-opportunity-icon"><BriefcaseBusiness size={17}/></span><span className="worker-opportunity-copy"><b>{item.title}</b><small>{item.organization_name}</small></span><b className="worker-opportunity-pay">{amount(item.compensation_minor, item.currency)}</b></button>) : <div className="worker-empty">No open opportunities right now.</div>}</section>;
   return <main className="worker-dashboard"><aside className="worker-sidebar"><button className="worker-brand" onClick={onBack}><span><BriefcaseBusiness size={16}/></span>Worker Portal</button><nav>{navigation.map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => navTo(label)}><Icon size={16}/>{label}</button>)}</nav><div className="worker-sidebar-user"><CircleHelp size={16}/><span>{user?.display_name || user?.username || 'Worker'}</span></div></aside><div className="worker-main"><header className="worker-topbar"><button className="worker-mobile-brand" onClick={onBack}>Worker Portal</button><span>Worker dashboard</span><div><button aria-label="Notifications" onClick={() => setSection('Messages')}><Bell size={16}/></button><button aria-label="Profile" onClick={() => setSection('Profile')}><UserCircle size={17}/></button></div></header><div className="worker-content">{activeContent}</div><nav className="worker-mobile-nav">{navigation.slice(0, 5).map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => navTo(label)}><Icon size={17}/><span>{label === 'My tasks' ? 'Tasks' : label}</span></button>)}</nav></div></main>;
 }
 
-function EmployerDashboard({ user, listings, assignments, applications, wallets, ledger, memberships, onPost, onDecide, onReview, onLogout, busy }: { user: User | null; listings: Listing[]; assignments: Assignment[]; applications: Application[]; wallets: Wallet[]; ledger: LedgerEntry[]; memberships: Membership[]; onPost: () => void; onDecide: (app: Application, decision: 'accepted' | 'declined') => void; onReview: (job: Assignment, decision: 'approve' | 'revision') => void; onLogout: () => void; busy: number | null }) {
+function EmployerDashboard({ user, listings, assignments, applications, submissions, wallets, ledger, memberships, onPost, onFund, onDecide, onReview, onLogout, busy }: { user: User | null; listings: Listing[]; assignments: Assignment[]; applications: Application[]; submissions: Submission[]; wallets: Wallet[]; ledger: LedgerEntry[]; memberships: Membership[]; onPost: () => void; onFund: (listing: Listing) => void; onDecide: (app: Application, decision: 'accepted' | 'declined') => void; onReview: (job: Assignment, decision: 'approve' | 'revision') => void; onLogout: () => void; busy: number | null }) {
   const [section, setSection] = useState('Overview');
   const orgIds = new Set(memberships.filter(m => m.is_active && ['owner', 'manager'].includes(m.role)).map(m => m.organization));
   const hasEmployerOrganization = orgIds.size > 0;
@@ -79,7 +133,11 @@ function EmployerDashboard({ user, listings, assignments, applications, wallets,
     { label: 'Workforce', icon: Users }, { label: 'Finance', icon: Banknote }, { label: 'Messages', icon: MessageCircle }, { label: 'Settings', icon: Settings }, { label: 'Log out', icon: LogOut },
   ];
   const card = (title: string, subtitle: string, status: string, icon = BriefcaseBusiness, actions?: import('react').ReactNode) => <div className="employer-row" key={`${title}-${subtitle}`}><span className="employer-row-icon">{(() => { const Icon = icon; return <Icon size={17}/>; })()}</span><div className="employer-row-copy"><b>{title}</b><small>{subtitle}</small></div><span className="status-pill">{status}</span>{actions}</div>;
-  const jobCards = jobs.length ? jobs.map(l => card(l.title, l.organization_name, l.status)) : <div className="worker-empty">Your organization’s work will appear here after you post it.</div>;
+  const jobCards = jobs.length ? jobs.map(l => {
+    const canFund = l.status === 'draft' && (l.escrow_status == null || l.escrow_status === 'funding_failed');
+    const actions = canFund ? <div className="workspace-actions"><button disabled={busy === l.id} onClick={() => onFund(l)}><Banknote size={15}/>{busy === l.id ? 'Starting…' : 'Fund & submit for admin review'}</button></div> : undefined;
+    return card(l.title, `${l.organization_name} · Budget ${l.escrow_status ?? 'not funded'}${l.escrow_payment_mode === 'mock' ? ' · MOCK, no money moved' : ''}`, l.status, BriefcaseBusiness, actions);
+  }) : <div className="worker-empty">Your organization’s work will appear here after you post it.</div>;
   let content: React.ReactNode;
   if (section === 'Overview') content = <>
     <div className="worker-welcome"><h2>Welcome back{user?.display_name ? `, ${user.display_name}` : ''}!</h2><p>Here’s your organization’s work at a glance.</p></div>
@@ -92,9 +150,9 @@ function EmployerDashboard({ user, listings, assignments, applications, wallets,
   else if (section === 'Projects') content = <section className="worker-section"><h2>Projects and milestones</h2>{jobCards}<div className="employer-note">Project milestones will be shown with their work listing as project tracking becomes available.</div></section>;
   else if (section === 'Talent') { const people = [...new Set([...apps.map(a => a.worker), ...work.map(a => a.worker)])]; content = <section className="worker-section"><h2>Discover and hire workers</h2>{people.length ? people.map(id => card(`Worker #${id}`, `${apps.filter(a => a.worker === id).length} applications · ${work.filter(a => a.worker === id).length} assignments`, 'Talent', Users)) : <div className="worker-empty">Workers will appear here when they apply or join your projects.</div>}</section>; }
   else if (section === 'Applications') content = <section className="worker-section"><h2>Applications</h2>{apps.length ? apps.map(a => card(jobMap.get(a.listing)?.title ?? `Work #${a.listing}`, `Worker #${a.worker} · Applied ${new Date(a.created_at).toLocaleDateString()}`, a.status, Users, a.status === 'pending' ? <div className="workspace-actions"><button disabled={busy === a.id} onClick={() => onDecide(a, 'accepted')}><Check size={15}/> Accept</button><button disabled={busy === a.id} onClick={() => onDecide(a, 'declined')}><X size={15}/> Decline</button></div> : undefined)) : <div className="worker-empty">Applications for your work will appear here.</div>}</section>;
-  else if (section === 'Submissions') content = <section className="worker-section"><h2>Completed work for review</h2>{submitted.length ? submitted.map(a => card(jobMap.get(a.listing)?.title ?? `Assignment #${a.id}`, `Worker #${a.worker}`, a.status, ClipboardList, <div className="workspace-actions"><button disabled={busy === a.id} onClick={() => onReview(a, 'approve')}><Check size={15}/> Approve</button><button disabled={busy === a.id} onClick={() => onReview(a, 'revision')}>Request revision</button></div>)) : <div className="worker-empty">No submitted work is waiting for review.</div>}</section>;
+  else if (section === 'Submissions') content = <section className="worker-section"><h2>Completed work for review</h2>{submitted.length ? submitted.map(a => { const latest = submissions.filter(item => item.assignment === a.id).sort((x, y) => y.revision_number - x.revision_number)[0]; return <div className="workspace-panel" key={a.id}><h3>{jobMap.get(a.listing)?.title ?? `Assignment #${a.id}`}</h3><p>Worker #{a.worker} · Submission {latest?.revision_number ?? 1}</p><p>{latest?.message ?? 'Submission details are unavailable.'}</p>{latest?.deliverable_url && <p><a href={latest.deliverable_url} target="_blank" rel="noreferrer">Open deliverable</a></p>}<div className="workspace-actions"><button disabled={busy === a.id} onClick={() => onReview(a, 'approve')}><Check size={15}/> Approve</button><button disabled={busy === a.id} onClick={() => onReview(a, 'revision')}>Request revision</button></div></div>; }) : <div className="worker-empty">No submitted work is waiting for review.</div>}</section>;
   else if (section === 'Workforce') content = <section className="worker-section"><h2>Manage teams</h2>{memberships.filter(m => m.is_active && orgIds.has(m.organization)).map(m => card(m.organization_name, `Membership role: ${m.role}`, 'Active', Users))}</section>;
-  else if (section === 'Finance') content = <><section className="worker-section"><h2>Organization balance</h2>{orgWallets.length ? orgWallets.map(w => card(w.currency, orgNames.join(', '), amount(w.balance_minor, w.currency), Banknote)) : <div className="worker-empty">Organization wallets will appear here when finance accounts are set up.</div>}</section><section className="worker-section"><h2>Recent expenditure and payments</h2>{orgLedger.length ? orgLedger.slice(0, 12).map(e => card(e.memo || e.kind, new Date(e.created_at).toLocaleDateString(), amount(e.credit_minor - e.debit_minor, e.currency), Banknote)) : <div className="worker-empty">No organization transactions recorded yet.</div>}</section></>;
+  else if (section === 'Finance') content = <><section className="worker-section"><h2>{orgLedger.some(e => e.is_mock) ? 'Simulated organization balance' : 'Organization balance'}</h2>{orgWallets.length ? orgWallets.map(w => card(w.currency, orgNames.join(', '), amount(w.balance_minor, w.currency), Banknote)) : <div className="worker-empty">Organization wallets will appear here when finance accounts are set up.</div>}</section><section className="worker-section"><h2>Work payments</h2><p>Approved submissions record the 75% worker share and 25% DWP fee. Mock mode is simulated and sends no money; live mode waits for Daraja confirmation.</p>{work.filter(job => job.payment_status !== 'not_due').length ? work.filter(job => job.payment_status !== 'not_due').map(job => <div className="workspace-row" key={job.id}><div className="workspace-row-main"><b>{jobMap.get(job.listing)?.title ?? `Assignment #${job.id}`}</b><span>Worker #{job.worker}{job.payment_reference ? ` · ${job.payment_reference}` : ''}</span></div><span className={`status-pill status-${job.payment_status}`}>{job.payment_status === 'pending' ? 'M-Pesa processing' : job.payment_status === 'failed' ? 'Payout failed' : job.payment_reference.startsWith('MOCK-') ? 'Mock recorded; no money sent' : 'Paid'}</span></div>) : <div className="worker-empty">Approved work awaiting payment will appear here.</div>}</section><section className="worker-section"><h2>Recent ledger transactions</h2>{orgLedger.length ? orgLedger.slice(0, 12).map(e => card(e.memo || e.kind, new Date(e.created_at).toLocaleDateString(), amount(e.credit_minor - e.debit_minor, e.currency), Banknote)) : <div className="worker-empty">No ledger transactions recorded yet.</div>}</section></>;
   else if (section === 'Settings') content = <section className="worker-section"><h2>Employer settings</h2><div className="worker-empty">Organization and account settings will appear here.</div></section>;
   else content = <section className="worker-section"><h2>Messages</h2><div className="worker-empty">Worker conversations will appear here when messaging is available.</div></section>;
   return <main className="worker-dashboard employer-dashboard"><aside className="worker-sidebar"><div className="worker-brand"><span><BriefcaseBusiness size={16}/></span>Employer Portal</div><nav>{nav.map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => label === 'Post work' ? onPost() : label === 'Log out' ? onLogout() : setSection(label)}><Icon size={16}/>{label}</button>)}</nav><div className="worker-sidebar-user"><CircleHelp size={16}/><span>{orgNames.join(', ') || user?.display_name || 'Employer'}</span></div></aside><div className="worker-main"><header className="worker-topbar"><span className="employer-mobile-brand">Employer Portal</span><span>{section === 'Post work' ? 'Employer workspace' : `Employer · ${section}`}</span><div><button aria-label="Messages" onClick={() => setSection('Messages')}><MessageCircle size={16}/></button><button aria-label="Workforce" onClick={() => setSection('Workforce')}><Users size={17}/></button></div></header><div className="worker-content">{content}</div><nav className="worker-mobile-nav employer-mobile-nav">{nav.slice(0, 5).map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => label === 'Post work' ? onPost() : setSection(label)}><Icon size={17}/><span>{label}</span></button>)}</nav></div></main>;
@@ -108,12 +166,13 @@ export default function Workspace({ token, user, initialRole, onBack, onPost, on
   const [listings, setListings] = useState<Listing[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [memberships, setMemberships] = useState<Membership[]>([]);
   const role = initialRole;
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const managers = memberships.filter(m => m.is_active && ['owner', 'manager'].includes(m.role));
@@ -121,19 +180,31 @@ export default function Workspace({ token, user, initialRole, onBack, onPost, on
   const managedNames = new Set(managers.map(m => m.organization_name));
   const managedListings = listings.filter(l => managedNames.has(l.organization_name));
 
-  async function refresh() {
-    setLoading(true); setError('');
-    try {
-      const [ls, apps, jobs, wallet, members, history, orgHistory] = await Promise.all([
-        get<Page<Listing>>('/listings/', token), get<Page<Application>>('/applications/', token),
-        get<Page<Assignment>>('/assignments/', token), get<Wallet[]>('/wallet/', token), get<Page<Membership>>('/memberships/', token),
-        get<Page<LedgerEntry>>('/ledger/?scope=personal', token), get<Page<LedgerEntry>>('/ledger/?scope=organization', token),
-      ]);
-      setListings(ls.results); setApplications(apps.results); setAssignments(jobs.results); setWallets(wallet); setMemberships(members.results); setLedger([...history.results, ...orgHistory.results]);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Workspace data could not be loaded.'); }
-    finally { setLoading(false); }
+  async function refresh(showLoading = true) {
+    if (showLoading) setLoading(true);
+    const membersRequest: Promise<{ value?: Page<Membership>; error?: string }> = role === 'employer'
+      ? tryGet<Page<Membership>>('/memberships/', token)
+      : Promise.resolve({ value: { results: [], count: 0 }, error: undefined });
+    const [ls, apps, jobs, submitted, wallet, members, history] = await Promise.all([
+      tryGet<Page<Listing>>('/listings/', token),
+      tryGet<Page<Application>>('/applications/', token),
+      tryGet<Page<Assignment>>('/assignments/', token),
+      tryGet<Page<Submission>>('/submissions/', token),
+      tryGet<Wallet[]>('/wallet/', token),
+      membersRequest,
+      tryGet<Page<LedgerEntry>>(role === 'worker' ? '/ledger/?scope=personal' : '/ledger/?scope=organization', token),
+    ]);
+    if (ls.value) setListings(ls.value.results);
+    if (apps.value) setApplications(apps.value.results);
+    if (jobs.value) setAssignments(jobs.value.results);
+    if (submitted.value) setSubmissions(submitted.value.results);
+    if (wallet.value) setWallets(wallet.value);
+    if (members.value) setMemberships(members.value.results);
+    if (history.value) setLedger(history.value.results);
+    setLoadErrors([ls, apps, jobs, submitted, wallet, members, history].flatMap(result => result.error ? [result.error] : []));
+    if (showLoading) setLoading(false);
   }
-  useEffect(() => { void refresh(); }, [token]);
+  useEffect(() => { void refresh(); const timer = window.setInterval(() => { void refresh(false); }, 15000); return () => window.clearInterval(timer); }, [token]);
 
   async function decide(application: Application, decision: 'accepted' | 'declined') {
     setBusy(application.id);
@@ -143,8 +214,23 @@ export default function Workspace({ token, user, initialRole, onBack, onPost, on
   }
   async function review(assignment: Assignment, decision: 'approve' | 'revision') {
     setBusy(assignment.id);
-    try { await post(`/assignments/${assignment.id}/review/`, token, { decision, note: decision === 'approve' ? 'Approved.' : 'Please make the requested changes and resubmit.' }); await refresh(); onNotice(decision === 'approve' ? 'Work approved.' : 'Revision requested.'); }
+    try { const result = await post<{ payout_started?: boolean; payout_message?: string }>(`/assignments/${assignment.id}/review/`, token, { decision, note: decision === 'approve' ? 'Approved.' : 'Please make the requested changes and resubmit.' }); await refresh(); onNotice(decision === 'approve' ? `Work approved. ${result.payout_message ?? 'M-Pesa payout status is being updated.'}` : 'Revision requested.'); }
     catch (e) { onNotice(e instanceof Error ? e.message : 'Could not review the work.'); }
+    finally { setBusy(null); }
+  }
+  async function submitWork(id: number, message: string, deliverableUrl: string, payoutPhone: string) {
+    try { await post('/submissions/', token, { assignment: id, message, deliverable_url: deliverableUrl, payout_phone: payoutPhone }); await refresh(); onNotice('Work submitted for employer review.'); }
+    catch (e) { onNotice(e instanceof Error ? e.message : 'Could not submit the work.'); }
+  }
+  async function fundListing(listing: Listing) {
+    const phoneNumber = window.prompt('Enter the Kenyan M-Pesa number (leave blank in mock mode):');
+    if (phoneNumber === null) return;
+    setBusy(listing.id);
+    try {
+      const result = await post<{ detail?: string }>(`/listings/${listing.id}/fund/`, token, { phone_number: phoneNumber });
+      await refresh();
+      onNotice(result.detail ?? 'M-Pesa prompt sent. Admin review follows successful funding.');
+    } catch (e) { onNotice(e instanceof Error ? e.message : 'Could not start M-Pesa funding.'); }
     finally { setBusy(null); }
   }
   const workerAssignments = assignments.filter(x => x.worker === user?.id);
@@ -153,15 +239,16 @@ export default function Workspace({ token, user, initialRole, onBack, onPost, on
   const employerApps = applications.filter(x => x.worker !== user?.id && managedNames.has(listingById.get(x.listing)?.organization_name ?? ''));
   const workerWallets = wallets.filter(x => x.organization == null);
 
-  if (!loading && !error && role === 'worker') return <WorkerDashboard user={user} listings={listings} assignments={workerAssignments} applications={workerApps} wallets={workerWallets} ledger={ledger} onBack={onBack} onLogout={onLogout}/>;
-  if (!loading && !error && role === 'employer') return <EmployerDashboard user={user} listings={listings} assignments={employerAssignments} applications={employerApps} wallets={wallets} ledger={ledger} memberships={memberships} onPost={onPost} onDecide={decide} onReview={review} onLogout={onLogout} busy={busy}/>;
+  const loadNotice = loadErrors.length > 0 && <div className="workspace-load-notice" role="alert"><div><b>Some workspace data could not be loaded.</b><ul>{loadErrors.map(message => <li key={message}>{message}</li>)}</ul></div><button className="secondary-button" onClick={() => void refresh()}>Try again</button></div>;
+  if (!loading && role === 'worker') return <>{loadNotice}<WorkerDashboard user={user} listings={listings} assignments={workerAssignments} applications={workerApps} submissions={submissions.filter(item => item.worker === user?.id)} wallets={workerWallets} ledger={ledger} onBack={onBack} onLogout={onLogout} onSubmit={submitWork}/></>;
+  if (!loading && role === 'employer') return <>{loadNotice}<EmployerDashboard user={user} listings={listings} assignments={employerAssignments} applications={employerApps} submissions={submissions.filter(item => employerAssignments.some(job => job.id === item.assignment))} wallets={wallets} ledger={ledger} memberships={memberships} onPost={onPost} onFund={fundListing} onDecide={decide} onReview={review} onLogout={onLogout} busy={busy}/></>;
 
   return <main className="workspace-page">
     <header className="workspace-header"><button className="workspace-back" onClick={onBack}><ArrowLeft size={17}/> Marketplace</button><span className="workspace-brand"><span className="brand-mark"><BriefcaseBusiness size={17}/></span> DWP workspace</span><span className="workspace-user">{user?.display_name || user?.username}</span></header>
     <div className="workspace-wrap">
       <div className="workspace-title"><div><span className="workspace-kicker">YOUR WORK, IN ONE PLACE</span><h1>Workspace</h1><p>Applications, assignments, and organization activity.</p></div>{role === 'employer' && <button className="primary-button" onClick={onPost}>+ Post work</button>}</div>
-      {loading ? <div className="workspace-empty">Loading your workspace…</div> : error ? <div className="workspace-empty"><p>{error}</p><button className="secondary-button" onClick={() => void refresh()}>Try again</button></div> : role === 'worker' ? <>
-        <div className="workspace-metrics"><article><WalletCards/><span>Available balance</span><b>{workerWallets.length ? workerWallets.map(w => amount(w.balance_minor, w.currency)).join(' · ') : 'No wallet yet'}</b></article><article><BriefcaseBusiness/><span>Active tasks</span><b>{workerAssignments.filter(x => ['active', 'revision'].includes(x.status)).length}</b></article><article><Clock3/><span>Applications</span><b>{workerApps.length}</b></article></div>
+      {loading ? <div className="workspace-empty">Loading your workspace…</div> : loadErrors.length > 0 ? <div className="workspace-empty"><p>Some workspace data could not be loaded:</p><ul>{loadErrors.map(message => <li key={message}>{message}</li>)}</ul><button className="secondary-button" onClick={() => void refresh()}>Try again</button></div> : role === 'worker' ? <>
+        <div className="workspace-metrics"><article><WalletCards/><span>{ledger.some(e => e.is_mock) ? 'Simulated balance' : 'Available balance'}</span><b>{workerWallets.length ? workerWallets.map(w => amount(w.balance_minor, w.currency)).join(' · ') : 'No wallet yet'}</b></article><article><BriefcaseBusiness/><span>Active tasks</span><b>{workerAssignments.filter(x => ['active', 'revision'].includes(x.status)).length}</b></article><article><Clock3/><span>Applications</span><b>{workerApps.length}</b></article></div>
         <section className="workspace-panel"><div className="workspace-panel-title"><div><span className="workspace-kicker">YOUR CURRENT WORK</span><h2>Assignments</h2></div></div>{workerAssignments.length ? workerAssignments.map(job => <div className="workspace-row" key={job.id}><div className="work-row-icon"><BriefcaseBusiness size={18}/></div><div className="workspace-row-main"><b>{listingById.get(job.listing)?.title ?? `Assignment #${job.id}`}</b><span>{listingById.get(job.listing)?.organization_name ?? 'Organization'} · Updated {new Date(job.updated_at).toLocaleDateString()}</span></div><span className={`status-pill status-${job.status}`}>{job.status}</span></div>) : <div className="workspace-empty"><h3>Your next project starts here.</h3><p>You don’t have an assignment yet. Explore open work and apply to opportunities that fit your skills.</p><button className="primary-button" onClick={onBack}>Explore opportunities</button></div>}</section>
         <section className="workspace-panel"><div className="workspace-panel-title"><div><span className="workspace-kicker">APPLICATION TRACKER</span><h2>Applications</h2></div></div>{workerApps.length ? workerApps.map(app => <div className="workspace-row" key={app.id}><div className="workspace-row-main"><b>{listingById.get(app.listing)?.title ?? `Opportunity #${app.listing}`}</b><span>Applied {new Date(app.created_at).toLocaleDateString()}</span></div><span className={`status-pill status-${app.status}`}>{app.status}</span></div>) : <p className="workspace-empty">Your submitted applications will appear here.</p>}</section>
       </> : <>
