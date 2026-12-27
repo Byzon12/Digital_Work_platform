@@ -27,6 +27,16 @@ export type ClientTelemetry = {
   }[];
 };
 
+export const EMPTY_CLIENT_TELEMETRY: ClientTelemetry = {
+  status: 'not_reporting',
+  active_sessions: 0,
+  sessions_seen_24h: 0,
+  crash_reports_24h: 0,
+  errors_24h: 0,
+  clients: [],
+  recent_events: [],
+};
+
 function uptime(seconds: number | null) {
   if (seconds == null) return 'No sample';
   const hours = Math.floor(seconds / 3600);
@@ -34,7 +44,7 @@ function uptime(seconds: number | null) {
   return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-export default function ClientTelemetryPanel({ data }: { data: ClientTelemetry }) {
+export default function ClientTelemetryPanel({ data = EMPTY_CLIENT_TELEMETRY }: { data?: ClientTelemetry }) {
   return <section className="operations-card client-telemetry-panel">
     <div className="operations-card-heading"><span><Activity size={17}/></span><div><h2>Client application telemetry</h2><p>Worker and employer web/mobile clients · session window: 3 minutes · heartbeat round-trip sample every minute</p></div><div className={`operations-state ${data.status === 'connected' ? 'good' : 'neutral'}`}><i/>{data.status.replaceAll('_', ' ')}</div></div>
     <div className="client-telemetry-stats">

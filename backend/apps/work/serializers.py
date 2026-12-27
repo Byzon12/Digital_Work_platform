@@ -89,7 +89,7 @@ class SubmissionSerializer(serializers.ModelSerializer):
     payout_phone = serializers.CharField(max_length=20, required=False, allow_blank=True, write_only=True)
     class Meta:
         model = Submission
-        fields = ["id", "assignment", "worker", "message", "deliverable_url", "revision_number", "created_at"]
+        fields = ["id", "assignment", "worker", "message", "deliverable_url", "revision_number", "created_at", "payout_phone"]
         read_only_fields = ["id", "worker", "revision_number", "created_at"]
     def validate_assignment(self, assignment):
         if assignment.worker_id != self.context["request"].user.id:

@@ -8,7 +8,8 @@ class AdminAuditEventSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AdminAuditEvent
-        fields = ["id", "actor", "actor_name", "action", "target_type", "target_id", "reason", "details", "created_at"]
+        fields = ["id", "actor", "actor_name", "action", "target_type", "target_id", "reason", "details",
+                  "previous_hash", "event_hash", "created_at"]
 
 
 class ClientTelemetryReportSerializer(serializers.Serializer):

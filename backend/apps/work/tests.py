@@ -1,8 +1,11 @@
-from rest_framework.test import APITestCase
+from django.contrib.auth import get_user_model
+from django.test import override_settings
+from rest_framework.test import APIClient, APITestCase
 
 from apps.marketplace.models import Category
 
 
+@override_settings(DEBUG=True)
 class EmployerWorkerLifecycleTests(APITestCase):
     def setUp(self):
         self.password = "Secure-test-pass-2026!"
@@ -63,6 +66,22 @@ class EmployerWorkerLifecycleTests(APITestCase):
         listing_id = response.data["id"]
         response = self.client.post(f"/api/v1/listings/{listing_id}/publish/")
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], "pending_review")
+
+        admin = get_user_model().objects.create_superuser(
+            username="lifecycle_super_admin",
+            email="lifecycle-admin@example.test",
+            password=self.password,
+        )
+        admin_client = APIClient()
+        admin_client.force_authenticate(admin)
+        response = admin_client.post(
+            f"/api/v1/admin/listings/{listing_id}/action/",
+            {"action": "approve", "reason": "Mock funded lifecycle test listing"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], "open")
 
         self._auth(self.worker)
         response = self.client.post(
@@ -112,13 +131,15 @@ class EmployerWorkerLifecycleTests(APITestCase):
             {"decision": "approve", "note": "Accepted."},
             format="json",
         )
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["status"], "approved")
-        self.assertEqual(response.data["payment_status"], "pending")
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(response.data["assignment"]["status"], "approved")
+        self.assertTrue(response.data["payout_started"])
+        self.assertEqual(response.data["assignment"]["payment_status"], "paid")
+        self.assertEqual(response.data["split"], {"worker_percent": 75, "platform_percent": 25})
 
         self._auth(self.worker)
         response = self.client.get("/api/v1/assignments/")
-        self.assertEqual(response.data["results"][0]["payment_status"], "pending")
+        self.assertEqual(response.data["results"][0]["payment_status"], "paid")
         response = self.client.post(
             f"/api/v1/assignments/{assignment_id}/payment/",
             {"reference": "PAY-FLOW-001"},
@@ -132,13 +153,11 @@ class EmployerWorkerLifecycleTests(APITestCase):
             {"reference": "PAY-FLOW-001"},
             format="json",
         )
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["payment_status"], "paid")
-        self.assertEqual(response.data["payment_reference"], "PAY-FLOW-001")
+        self.assertEqual(response.status_code, 410, response.data)
 
         self._auth(self.worker)
         response = self.client.get("/api/v1/assignments/")
         self.assertEqual(response.data["results"][0]["payment_status"], "paid")
-        self.assertEqual(response.data["results"][0]["payment_reference"], "PAY-FLOW-001")
+        self.assertTrue(response.data["results"][0]["payment_reference"].startswith("MOCK-PAYOUT-"))
         response = self.client.get(f"/api/v1/assignments/{assignment_id}/history/")
-        self.assertTrue(any("PAY-FLOW-001" in event["note"] for event in response.data["results"]))
+        self.assertTrue(any("Mock payout recorded" in event["note"] for event in response.data["results"]))

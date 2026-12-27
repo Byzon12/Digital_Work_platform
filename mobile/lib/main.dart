@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -115,6 +116,32 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   Stopwatch clientUptime = Stopwatch();
   String? clientTelemetrySessionId;
   int? lastClientApiLatencyMs;
+  bool accountSettingsLoading = false;
+  bool accountSettingsSaving = false;
+  bool accountPasswordSaving = false;
+  Map<String, dynamic> accountSettings = {};
+  Map<String, dynamic> accountPreferences = {
+    'theme': 'system',
+    'language': 'en',
+    'timezone': 'Africa/Nairobi',
+    'profile_visibility': 'platform',
+    'discoverable': true,
+    'notifications': {
+      'applications': true,
+      'assignments': true,
+      'messages': true,
+      'payments': true,
+      'product_updates': false,
+    },
+  };
+  final displayNameController = TextEditingController();
+  final firstNameController = TextEditingController();
+  final lastNameController = TextEditingController();
+  final emailController = TextEditingController();
+  final phoneNumberController = TextEditingController();
+  final currentPasswordController = TextEditingController();
+  final newPasswordController = TextEditingController();
+  final confirmPasswordController = TextEditingController();
   void Function(FlutterErrorDetails)? previousFlutterErrorHandler;
   void Function(FlutterErrorDetails)? telemetryFlutterErrorHandler;
   List<Map<String, dynamic>> applications = [],
@@ -140,6 +167,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   @override
   void dispose() {
     clientTelemetryTimer?.cancel();
+    displayNameController.dispose();
+    firstNameController.dispose();
+    lastNameController.dispose();
+    emailController.dispose();
+    phoneNumberController.dispose();
+    currentPasswordController.dispose();
+    newPasswordController.dispose();
+    confirmPasswordController.dispose();
     if (identical(FlutterError.onError, telemetryFlutterErrorHandler)) {
       FlutterError.onError = previousFlutterErrorHandler;
     }
@@ -221,6 +256,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       token = null;
       tab = 0;
       employerMode = false;
+      accountSettings = {};
     });
   }
 
@@ -427,6 +463,231 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           ? 'Your session expired. Please sign in again.'
           : 'Workspace request failed ($path, ${response.statusCode}).');
     return jsonDecode(response.body);
+  }
+
+  Future<dynamic> _authorizedJson(
+      String path, String method, Map<String, dynamic> body) async {
+    final headers = {
+      'Authorization': 'Bearer $token',
+      'Content-Type': 'application/json'
+    };
+    final request = http.Request(method, Uri.parse('$apiBase$path'));
+    request.headers.addAll(headers);
+    request.body = jsonEncode(body);
+    var result = await http.Response.fromStream(await request.send());
+    if (result.statusCode == 401) {
+      final renewed = await _refreshAccessToken();
+      if (renewed != null) {
+        final retry = http.Request(method, Uri.parse('$apiBase$path'));
+        retry.headers.addAll({...headers, 'Authorization': 'Bearer $renewed'});
+        retry.body = jsonEncode(body);
+        result = await http.Response.fromStream(await retry.send());
+      }
+    }
+    final decoded = result.body.isEmpty
+        ? <String, dynamic>{}
+        : jsonDecode(result.body) as Map<String, dynamic>;
+    if (result.statusCode >= 400) {
+      final detail = decoded['detail'] ?? decoded.values.expand((value) => value is List ? value : [value]).join(' ');
+      throw Exception(detail.toString());
+    }
+    return decoded;
+  }
+
+  Future<void> _loadAccountSettings() async {
+    if (token == null) return;
+    setState(() => accountSettingsLoading = true);
+    try {
+      final value = (await _authorizedGet('/me/')) as Map<String, dynamic>;
+      final preferences = value['preferences'] is Map<String, dynamic>
+          ? value['preferences'] as Map<String, dynamic>
+          : <String, dynamic>{};
+      final defaults = Map<String, dynamic>.from(accountPreferences);
+      final storedNotifications = preferences['notifications'];
+      defaults.addAll(preferences);
+      defaults['notifications'] = {
+        ...Map<String, dynamic>.from(accountPreferences['notifications'] as Map),
+        if (storedNotifications is Map) ...Map<String, dynamic>.from(storedNotifications),
+      };
+      if (!mounted) return;
+      setState(() {
+        accountSettings = value;
+        accountPreferences = defaults;
+        displayNameController.text = value['display_name'] as String? ?? '';
+        firstNameController.text = value['first_name'] as String? ?? '';
+        lastNameController.text = value['last_name'] as String? ?? '';
+        emailController.text = value['email'] as String? ?? '';
+        phoneNumberController.text = value['phone_number'] as String? ?? '';
+      });
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => accountSettingsLoading = false);
+    }
+  }
+
+  Future<void> _saveAccountProfile() async {
+    setState(() => accountSettingsSaving = true);
+    try {
+      final saved = await _authorizedJson('/me/', 'PATCH', {
+        'display_name': displayNameController.text.trim(),
+        'first_name': firstNameController.text.trim(),
+        'last_name': lastNameController.text.trim(),
+        'email': emailController.text.trim(),
+        'phone_number': phoneNumberController.text.trim(),
+      });
+      if (mounted) setState(() => accountSettings = saved as Map<String, dynamic>);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile details saved.')));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => accountSettingsSaving = false);
+    }
+  }
+
+  Future<void> _saveAccountPreferences() async {
+    setState(() => accountSettingsSaving = true);
+    try {
+      final saved = await _authorizedJson('/me/', 'PATCH', {'preferences': accountPreferences});
+      if (mounted) setState(() => accountSettings = saved as Map<String, dynamic>);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Preferences saved to your account.')));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => accountSettingsSaving = false);
+    }
+  }
+
+  Future<void> _changeAccountPassword() async {
+    setState(() => accountPasswordSaving = true);
+    try {
+      await _authorizedJson('/account/password/', 'POST', {
+        'current_password': currentPasswordController.text,
+        'new_password': newPasswordController.text,
+        'confirm_password': confirmPasswordController.text,
+      });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Password changed. Sign in again on your devices.')));
+      await _logout();
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => accountPasswordSaving = false);
+    }
+  }
+
+  Widget _accountSettingsView() {
+    if (accountSettingsLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (accountSettings.isEmpty) {
+      return Center(
+          child: Padding(
+              padding: const EdgeInsets.all(22),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const Text('Account settings could not be loaded.'),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                    onPressed: _loadAccountSettings,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Try again'))
+              ])));
+    }
+    final notifications = Map<String, dynamic>.from(
+        accountPreferences['notifications'] as Map? ?? const {});
+    Widget field(String label, TextEditingController controller,
+            {TextInputType? keyboardType, bool email = false}) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: TextField(
+            controller: controller,
+            keyboardType: keyboardType,
+            textCapitalization:
+                email ? TextCapitalization.none : TextCapitalization.words,
+            decoration: InputDecoration(
+                labelText: label,
+                border: const OutlineInputBorder(),
+                isDense: true)));
+    return ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 28), children: [
+      Text('Account settings',
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+      const SizedBox(height: 4),
+      Text('Manage your ${employerMode ? 'employer' : 'worker'} account, privacy, and sign-in security.',
+          style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 12)),
+      const SizedBox(height: 14),
+      Card(
+          color: Colors.white,
+          child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Row(children: [Icon(Icons.person_outline, color: primaryBlue), SizedBox(width: 8), Text('Personal information', style: TextStyle(fontWeight: FontWeight.w700))]),
+                const SizedBox(height: 12),
+                field('Display name', displayNameController),
+                field('Email address', emailController, keyboardType: TextInputType.emailAddress, email: true),
+                Row(children: [Expanded(child: field('First name', firstNameController)), const SizedBox(width: 9), Expanded(child: field('Last name', lastNameController))]),
+                field('Phone number', phoneNumberController, keyboardType: TextInputType.phone),
+                TextFormField(readOnly: true, initialValue: accountSettings['username'] as String? ?? '', decoration: const InputDecoration(labelText: 'Username', border: OutlineInputBorder(), isDense: true)),
+                const SizedBox(height: 12),
+                SizedBox(width: double.infinity, child: FilledButton(onPressed: accountSettingsSaving ? null : _saveAccountProfile, child: Text(accountSettingsSaving ? 'Saving…' : 'Save profile')))
+              ]))),
+      const SizedBox(height: 10),
+      Card(
+          color: Colors.white,
+          child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Row(children: [Icon(Icons.tune, color: primaryBlue), SizedBox(width: 8), Text('Preferences and privacy', style: TextStyle(fontWeight: FontWeight.w700))]),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                    value: accountPreferences['theme'] as String? ?? 'system',
+                    decoration: const InputDecoration(labelText: 'Appearance', border: OutlineInputBorder(), isDense: true),
+                    items: const [DropdownMenuItem(value: 'system', child: Text('Use device setting')), DropdownMenuItem(value: 'light', child: Text('Light')), DropdownMenuItem(value: 'dark', child: Text('Dark'))],
+                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'theme': value}); }),
+                const SizedBox(height: 9),
+                DropdownButtonFormField<String>(
+                    value: accountPreferences['language'] as String? ?? 'en',
+                    decoration: const InputDecoration(labelText: 'Language', border: OutlineInputBorder(), isDense: true),
+                    items: const [DropdownMenuItem(value: 'en', child: Text('English')), DropdownMenuItem(value: 'sw', child: Text('Kiswahili'))],
+                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'language': value}); }),
+                const SizedBox(height: 9),
+                DropdownButtonFormField<String>(
+                    value: accountPreferences['timezone'] as String? ?? 'Africa/Nairobi',
+                    decoration: const InputDecoration(labelText: 'Time zone', border: OutlineInputBorder(), isDense: true),
+                    items: const [DropdownMenuItem(value: 'Africa/Nairobi', child: Text('East Africa Time')), DropdownMenuItem(value: 'UTC', child: Text('UTC'))],
+                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'timezone': value}); }),
+                const SizedBox(height: 9),
+                DropdownButtonFormField<String>(
+                    value: accountPreferences['profile_visibility'] as String? ?? 'platform',
+                    decoration: const InputDecoration(labelText: 'Profile visibility', border: OutlineInputBorder(), isDense: true),
+                    items: const [DropdownMenuItem(value: 'platform', child: Text('DWP members')), DropdownMenuItem(value: 'public', child: Text('Public')), DropdownMenuItem(value: 'private', child: Text('Private'))],
+                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'profile_visibility': value}); }),
+                SwitchListTile.adaptive(contentPadding: EdgeInsets.zero, title: const Text('Discoverable to matching opportunities', style: TextStyle(fontSize: 12)), subtitle: const Text('Allow your account to appear in relevant talent searches.', style: TextStyle(fontSize: 10)), value: accountPreferences['discoverable'] as bool? ?? true, onChanged: (value) => setState(() => accountPreferences = {...accountPreferences, 'discoverable': value})),
+                const Divider(),
+                const Text('Notification preferences', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                const SizedBox(height: 3),
+                Text('Delivery depends on notification channels being available.', style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 10)),
+                ...const {'applications': 'Application updates', 'assignments': 'Task and project updates', 'messages': 'Messages', 'payments': 'Payment updates', 'product_updates': 'Product news'}.entries.map((entry) => SwitchListTile.adaptive(contentPadding: EdgeInsets.zero, dense: true, title: Text(entry.value, style: const TextStyle(fontSize: 12)), value: notifications[entry.key] as bool? ?? false, onChanged: (value) { setState(() { accountPreferences = {...accountPreferences, 'notifications': {...notifications, entry.key: value}}; }); })),
+                SizedBox(width: double.infinity, child: FilledButton(onPressed: accountSettingsSaving ? null : _saveAccountPreferences, child: Text(accountSettingsSaving ? 'Saving…' : 'Save preferences')))
+              ]))),
+      const SizedBox(height: 10),
+      Card(
+          color: Colors.white,
+          child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Row(children: [Icon(Icons.lock_outline, color: primaryBlue), SizedBox(width: 8), Text('Password and sign-in', style: TextStyle(fontWeight: FontWeight.w700))]),
+                const SizedBox(height: 6),
+                Text('Changing your password signs out active sessions on your devices.', style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 10)),
+                const SizedBox(height: 12),
+                TextField(controller: currentPasswordController, obscureText: true, decoration: const InputDecoration(labelText: 'Current password', border: OutlineInputBorder(), isDense: true)),
+                const SizedBox(height: 9),
+                TextField(controller: newPasswordController, obscureText: true, decoration: const InputDecoration(labelText: 'New password (at least 10 characters)', border: OutlineInputBorder(), isDense: true)),
+                const SizedBox(height: 9),
+                TextField(controller: confirmPasswordController, obscureText: true, decoration: const InputDecoration(labelText: 'Confirm new password', border: OutlineInputBorder(), isDense: true)),
+                const SizedBox(height: 12),
+                SizedBox(width: double.infinity, child: OutlinedButton(onPressed: accountPasswordSaving ? null : _changeAccountPassword, child: Text(accountPasswordSaving ? 'Updating…' : 'Change password')))
+              ]))),
+      const SizedBox(height: 10),
+      Card(color: const Color(0xFFEFF6FF), child: ListTile(leading: const Icon(Icons.verified_user_outlined, color: primaryBlue), title: Text('${employerMode ? 'Employer' : 'Worker'} account access', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), subtitle: const Text('Your account type is fixed. Contact platform support if you need access help.', style: TextStyle(fontSize: 10))))
+    ]);
   }
 
   Future<String?> _refreshAccessToken() async {
@@ -964,6 +1225,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 const SizedBox(height: 12),
                 FilledButton(onPressed: _login, child: const Text('Sign in'))
               ])));
+    if ((!employerMode && tab == 5) ||
+        (employerMode && employerSection == 'Settings')) {
+      return _accountSettingsView();
+    }
     if (workspaceLoading)
       return const Center(child: CircularProgressIndicator());
     final canManage = memberships.any((m) =>
@@ -1060,7 +1325,16 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     icon: const Icon(Icons.notifications_none,
                         color: Color(0xFF64748B))),
                 IconButton(
-                    onPressed: () => setState(() => tab = 3),
+                    onPressed: () {
+                      setState(() {
+                        if (employerMode) {
+                          employerSection = 'Settings';
+                        } else {
+                          tab = 5;
+                        }
+                      });
+                      _loadAccountSettings();
+                    },
                     icon: const Icon(Icons.account_circle_outlined,
                         color: primaryBlue))
               ]),
@@ -1310,7 +1584,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       'Submissions',
                       'Workforce',
                       'Finance',
-                      'Messages'
+                      'Messages',
+                      'Settings'
                     ]
                             .map((name) => Padding(
                                 padding: const EdgeInsets.only(right: 6),
@@ -2056,23 +2331,36 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       bottomNavigationBar: tab == 0
           ? null
           : NavigationBar(
-              selectedIndex: tab - 1,
+              selectedIndex: employerMode
+                  ? math.max(
+                      0,
+                      ['Overview', 'Projects', 'Applications', 'Finance', 'Settings']
+                          .indexOf(employerSection))
+                  : tab - 1,
               onDestinationSelected: (value) {
+                var openSettings = false;
                 if (employerMode) {
                   const sections = [
                     'Overview',
                     'Projects',
                     'Applications',
-                    'Finance'
+                    'Finance',
+                    'Settings'
                   ];
+                  openSettings = sections[value] == 'Settings';
                   setState(() {
                     tab = 1;
                     employerSection = sections[value];
                   });
                 } else {
                   setState(() => tab = value + 1);
+                  openSettings = value == 4;
                 }
-                _loadWorkspace();
+                if (openSettings) {
+                  _loadAccountSettings();
+                } else {
+                  _loadWorkspace();
+                }
               },
               destinations: employerMode
                   ? const [
@@ -2086,7 +2374,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           label: 'Applications'),
                       NavigationDestination(
                           icon: Icon(Icons.account_balance_wallet_outlined),
-                          label: 'Finance')
+                          label: 'Finance'),
+                      NavigationDestination(
+                          icon: Icon(Icons.settings_outlined),
+                          label: 'Settings')
                     ]
                   : const [
                       NavigationDestination(
@@ -2099,7 +2390,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           label: 'Applications'),
                       NavigationDestination(
                           icon: Icon(Icons.account_balance_wallet_outlined),
-                          label: 'Earnings')
+                          label: 'Earnings'),
+                      NavigationDestination(
+                          icon: Icon(Icons.settings_outlined),
+                          label: 'Settings')
                     ]),
     );
   }

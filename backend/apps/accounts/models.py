@@ -9,6 +9,8 @@ class User(AbstractUser):
     display_name = models.CharField(max_length=160, blank=True)
     email = models.EmailField(unique=True)
     account_type = models.CharField(max_length=12, choices=AccountType.choices, default=AccountType.WORKER)
+    phone_number = models.CharField(max_length=32, blank=True)
+    preferences = models.JSONField(default=dict, blank=True)
 
     def save(self, *args, **kwargs):
         if not self.display_name:

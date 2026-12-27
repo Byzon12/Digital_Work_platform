@@ -1,12 +1,22 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.tokens import EmailOrUsernameTokenSerializer
-from .models import AdminAuditEvent, AdminAuthAttempt
+from .models import AdminAccountSecurityState, AdminAuditEvent, AdminAuthAttempt
 from .totp import verify_code
 
 
 class AdminTokenSerializer(EmailOrUsernameTokenSerializer):
+    @classmethod
+    def get_token(cls, user):
+        token = super().get_token(user)
+        state, _ = AdminAccountSecurityState.objects.get_or_create(user=user)
+        token["admin_session_version"] = state.session_version
+        return token
+
     def validate(self, attrs):
         identifier = attrs.get(self.username_field, "")
         user = get_user_model().objects.filter(username__iexact=identifier).first()
@@ -25,6 +35,11 @@ class AdminTokenSerializer(EmailOrUsernameTokenSerializer):
         if not verify_code(user.username, self.initial_data.get("otp", "")):
             _record_attempt(user, identifier, "failed", "mfa_rejected")
             raise AuthenticationFailed("A valid six-digit administrator MFA code is required.")
+        access_token = AccessToken(tokens["access"])
+        state, _ = AdminAccountSecurityState.objects.get_or_create(user=user)
+        access_token["admin_session_version"] = state.session_version
+        access_token.set_exp(lifetime=timedelta(hours=1))
+        tokens["access"] = str(access_token)
         AdminAuditEvent.objects.create(actor=user, action="auth.login", target_type="admin_session")
         _record_attempt(user, identifier, "success", "mfa_verified")
         return tokens

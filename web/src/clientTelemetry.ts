@@ -8,6 +8,24 @@ export type ClientTelemetryReport = {
   error_type?: string;
 };
 
+function newSessionId() {
+  const secureCrypto = globalThis.crypto;
+  if (typeof secureCrypto?.randomUUID === 'function') return secureCrypto.randomUUID();
+
+  // randomUUID is unavailable on some phones when the site is opened over local HTTP.
+  const bytes = new Uint8Array(16);
+  try {
+    if (typeof secureCrypto?.getRandomValues === 'function') secureCrypto.getRandomValues(bytes);
+    else for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  } catch {
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function startClientTelemetry(
   appVersion: string,
   report: (payload: ClientTelemetryReport) => Promise<unknown>,
@@ -16,15 +34,14 @@ export function startClientTelemetry(
   const startedKey = 'dwp.client-telemetry.started';
   let sessionId: string;
   let startedAt: number;
+  sessionId = newSessionId();
+  startedAt = Date.now();
   try {
-    sessionId = sessionStorage.getItem(sessionKey) || crypto.randomUUID();
+    sessionId = sessionStorage.getItem(sessionKey) || sessionId;
     startedAt = Number(sessionStorage.getItem(startedKey)) || Date.now();
     sessionStorage.setItem(sessionKey, sessionId);
     sessionStorage.setItem(startedKey, String(startedAt));
-  } catch {
-    sessionId = crypto.randomUUID();
-    startedAt = Date.now();
-  }
+  } catch { /* Telemetry still runs when browser storage is unavailable. */ }
 
   let active = true;
   let lastApiLatencyMs: number | null = null;
@@ -40,9 +57,11 @@ export function startClientTelemetry(
       api_latency_ms: lastApiLatencyMs,
       ...(errorType ? { error_type: errorType.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 100) || 'ClientError' } : {}),
     };
-    void report(payload).then(() => {
-      lastApiLatencyMs = Math.round(performance.now() - startedRequest);
-    }).catch(() => undefined);
+    try {
+      void Promise.resolve(report(payload)).then(() => {
+        lastApiLatencyMs = Math.round(performance.now() - startedRequest);
+      }).catch(() => undefined);
+    } catch { /* A telemetry failure must never interrupt the application UI. */ }
   };
   const onError = (event: ErrorEvent) => send('crash', event.error instanceof Error ? event.error.name : 'WindowError');
   const onRejection = (event: PromiseRejectionEvent) => send('error', event.reason instanceof Error ? event.reason.name : 'UnhandledRejection');
