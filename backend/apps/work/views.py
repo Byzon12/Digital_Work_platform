@@ -8,7 +8,7 @@ from apps.organizations.models import Membership
 from apps.accounts.permissions import EmployerWritesOnly, IsEmployerAccount, WorkerWritesOnly
 from apps.finance.models import ListingEscrow
 from apps.finance.services import begin_worker_payout
-from .models import Application, Assignment, AssignmentEvent, Submission
+from .models import Application, Assignment, AssignmentEvent, Submission, TaskingActivityEvent, TaskingWorkspace
 from .serializers import ApplicationSerializer, AssignmentEventSerializer, AssignmentSerializer, SubmissionSerializer
 
 def can_manage(user, assignment):
@@ -77,6 +77,23 @@ class SubmissionListCreateView(generics.ListCreateAPIView):
             submission = serializer.save(worker=self.request.user, revision_number=assignment.submissions.count() + 1)
             assignment.status = Assignment.Status.SUBMITTED
             assignment.save(update_fields=["status", "updated_at"])
+            state = TaskingWorkspace.objects.filter(assignment=assignment).first()
+            if state:
+                session_id = state.session_id
+                state.tracking_state = TaskingWorkspace.TrackingState.STOPPED
+                state.session_id = None
+                state.last_heartbeat_at = None
+                state.last_heartbeat_visible = False
+                state.last_heartbeat_focused = False
+                state.save(update_fields=["tracking_state", "session_id", "last_heartbeat_at", "last_heartbeat_visible", "last_heartbeat_focused", "updated_at"])
+                from .tasking import release_tasking_lease
+                release_tasking_lease(assignment.id, session_id)
+                TaskingActivityEvent.objects.create(
+                    assignment=assignment,
+                    actor=self.request.user,
+                    event_type="work_submitted",
+                    details={"active_time_seconds": state.active_time_seconds},
+                )
             AssignmentEvent.objects.create(assignment=assignment, actor=self.request.user, from_status=previous, to_status=assignment.status, note="Work submitted")
 
 class AssignmentReviewView(APIView):

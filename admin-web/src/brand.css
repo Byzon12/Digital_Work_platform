@@ -1,0 +1,9 @@
+.dwp-brand-mark{display:block;width:34px;height:34px;flex:0 0 34px;object-fit:cover;border-radius:9px}
+.admin-brand-copy{min-width:0;display:grid;gap:3px}
+.admin-brand-copy b,.login-logo b{font-size:15px;font-weight:800;letter-spacing:.15px}
+.admin-brand-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px;letter-spacing:.15px;text-transform:none}
+.login-logo{gap:11px}
+.login-logo>span:last-child{gap:4px}
+.login-logo small{font-size:9px;letter-spacing:.1px}
+.dwp-login-emblem{width:84px;height:84px;object-fit:cover;border-radius:20px}
+.decor-core{width:126px;height:126px;border-radius:32px}

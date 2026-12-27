@@ -13,11 +13,53 @@ const primaryBlue = Color(0xFF2563EB);
 
 void main() => runApp(const DigitalWorkPlatformApp());
 
+class DwpBrandMark extends StatelessWidget {
+  const DwpBrandMark({super.key, this.size = 32});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(size * .22),
+        child: Image.asset(
+          'assets/dwp_launcher_icon_source.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          semanticLabel: 'DWP Digital Work Platform',
+        ),
+      );
+}
+
+class DwpBrandLockup extends StatelessWidget {
+  const DwpBrandLockup({super.key, this.compact = false});
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const DwpBrandMark(size: 34),
+          const SizedBox(width: 9),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('DWP',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+              if (!compact)
+                const Text('Digital Work Platform',
+                    style: TextStyle(fontSize: 9, color: Color(0xFF64748B))),
+            ],
+          ),
+        ],
+      );
+}
+
 class DigitalWorkPlatformApp extends StatelessWidget {
   const DigitalWorkPlatformApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Digital Work Platform',
+        title: 'DWP · Digital Work Platform',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: primaryBlue),
@@ -216,7 +258,15 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   Future<bool?> _chooseAccountType(String action) => showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-            title: Text(action == 'login' ? 'Welcome back!' : 'Join us today'),
+            title: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const DwpBrandLockup(),
+                const SizedBox(height: 14),
+                Text(action == 'login' ? 'Welcome back!' : 'Join us today'),
+              ],
+            ),
             content: Column(mainAxisSize: MainAxisSize.min, children: [
               Text(action == 'login'
                   ? 'Choose how you want to log in.'
@@ -268,7 +318,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final credentials = await showDialog<List<String>>(
         context: context,
         builder: (context) => AlertDialog(
-              title: const Text('Welcome back'),
+              title: const DwpBrandLockup(),
               content: Column(mainAxisSize: MainAxisSize.min, children: [
                 TextField(
                     controller: email,
@@ -330,7 +380,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final values = await showDialog<List<String>>(
         context: context,
         builder: (context) => AlertDialog(
-                title: const Text('Create your account'),
+                title: const DwpBrandLockup(),
                 content: SingleChildScrollView(
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                   TextField(
@@ -1999,23 +2049,33 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     ];
     return Scaffold(
       appBar: AppBar(
-          titleSpacing: 16,
-          title: tab == 0
-              ? const Row(children: [
-                  Icon(Icons.layers_outlined, color: primaryBlue, size: 19),
-                  SizedBox(width: 7),
-                  Text('WorkPlatform',
-                      style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -.3))
-                ])
-              : Text(
-                  employerMode
-                      ? 'Employer · $employerSection'
-                      : 'Worker dashboard',
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w600)),
+          titleSpacing: 12,
+          title: Row(children: [
+            const DwpBrandMark(size: 32),
+            const SizedBox(width: 8),
+            Expanded(
+              child: tab == 0
+                  ? const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text('DWP',
+                            style: TextStyle(
+                                fontSize: 14, fontWeight: FontWeight.w800)),
+                        Text('Digital Work Platform',
+                            style: TextStyle(
+                                fontSize: 8, color: Color(0xFF64748B))),
+                      ],
+                    )
+                  : Text(
+                      employerMode
+                          ? 'Employer · $employerSection'
+                          : 'Worker dashboard',
+                      style: const TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis),
+            ),
+          ]),
           actions: [
             if (tab == 0)
               TextButton(

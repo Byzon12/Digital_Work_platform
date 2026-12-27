@@ -25,6 +25,7 @@ class Assignment(models.Model):
         SUBMITTED = "submitted", "Submitted"
         REVISION = "revision", "Revision requested"
         APPROVED = "approved", "Approved"
+        RETURNED = "returned", "Returned by worker"
         CANCELLED = "cancelled", "Cancelled"
         DISPUTED = "disputed", "Disputed"
     class PaymentStatus(models.TextChoices):
@@ -51,12 +52,61 @@ class Assignment(models.Model):
         constraints = [models.UniqueConstraint(fields=["listing", "worker"], name="unique_listing_assignment_worker")]
         ordering = ["-created_at"]
 
+
+class TaskingWorkspace(models.Model):
+    class ConsentStatus(models.TextChoices):
+        PENDING = "pending", "Pending consent"
+        ACCEPTED = "accepted", "Accepted"
+        DECLINED = "declined", "Declined"
+
+    class TrackingState(models.TextChoices):
+        STOPPED = "stopped", "Stopped"
+        PAUSED = "paused", "Paused"
+        RUNNING = "running", "Running"
+
+    assignment = models.OneToOneField(Assignment, on_delete=models.PROTECT, related_name="tasking")
+    consent_status = models.CharField(max_length=12, choices=ConsentStatus.choices, default=ConsentStatus.PENDING)
+    consent_version = models.CharField(max_length=24, default="worker-tasking-v1")
+    consent_at = models.DateTimeField(null=True, blank=True)
+    draft = models.JSONField(default=dict, blank=True)
+    active_time_seconds = models.PositiveIntegerField(default=0)
+    tracking_state = models.CharField(max_length=12, choices=TrackingState.choices, default=TrackingState.STOPPED)
+    session_id = models.UUIDField(null=True, blank=True, unique=True)
+    last_heartbeat_at = models.DateTimeField(null=True, blank=True)
+    last_heartbeat_visible = models.BooleanField(default=False)
+    last_heartbeat_focused = models.BooleanField(default=False)
+    return_reason = models.TextField(blank=True)
+    returned_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class TaskingAttachment(models.Model):
+    assignment = models.ForeignKey(Assignment, on_delete=models.PROTECT, related_name="tasking_attachments")
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    file = models.FileField(upload_to="tasking/%Y/%m/")
+    file_name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=120, blank=True)
+    size_bytes = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TaskingActivityEvent(models.Model):
+    assignment = models.ForeignKey(Assignment, on_delete=models.PROTECT, related_name="tasking_events")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    event_type = models.CharField(max_length=32)
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
 class Submission(models.Model):
     assignment = models.ForeignKey(Assignment, on_delete=models.PROTECT, related_name="submissions")
     worker = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                related_name="submissions")
     message = models.TextField()
     deliverable_url = models.URLField(blank=True)
+    attachments = models.ManyToManyField(TaskingAttachment, blank=True, related_name="submissions")
     revision_number = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
     class Meta:

@@ -6,5 +6,7 @@ import './post.css';
 import './ecosystem.css';
 import './workspace.css';
 import './landing.css';
+import './brand.css';
+import './tasking.css';
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);

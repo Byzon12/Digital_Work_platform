@@ -5,7 +5,7 @@ from apps.marketplace.models import WorkListing
 from apps.organizations.models import Membership
 from apps.finance import daraja
 from apps.finance.models import ListingEscrow
-from .models import Application, Assignment, AssignmentEvent, Submission
+from .models import Application, Assignment, AssignmentEvent, Submission, TaskingAttachment, TaskingWorkspace, TaskingActivityEvent
 
 class ApplicationSerializer(serializers.ModelSerializer):
     class Meta:
@@ -41,9 +41,12 @@ class AssignmentSerializer(serializers.ModelSerializer):
     platform_fee_minor = serializers.SerializerMethodField()
     payout_phone = serializers.SerializerMethodField()
     payment_mode = serializers.SerializerMethodField()
+    consent_status = serializers.SerializerMethodField()
+    active_time_seconds = serializers.SerializerMethodField()
+    return_reason = serializers.SerializerMethodField()
     class Meta:
         model = Assignment
-        fields = ["id", "listing", "worker", "assigned_by", "application", "status", "payment_status", "payment_reference", "payment_mode", "worker_amount_minor", "platform_fee_minor", "payout_phone", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
+        fields = ["id", "listing", "worker", "assigned_by", "application", "status", "payment_status", "payment_reference", "payment_mode", "worker_amount_minor", "platform_fee_minor", "payout_phone", "consent_status", "active_time_seconds", "return_reason", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
         read_only_fields = ["id", "assigned_by", "status", "payment_status", "payment_reference", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
 
     def get_worker_amount_minor(self, assignment):
@@ -69,6 +72,24 @@ class AssignmentSerializer(serializers.ModelSerializer):
             return assignment.listing.escrow.payment_mode
         except ListingEscrow.DoesNotExist:
             return None
+
+    def _tasking(self, assignment):
+        try:
+            return assignment.tasking
+        except TaskingWorkspace.DoesNotExist:
+            return None
+
+    def get_consent_status(self, assignment):
+        state = self._tasking(assignment)
+        return state.consent_status if state else TaskingWorkspace.ConsentStatus.PENDING
+
+    def get_active_time_seconds(self, assignment):
+        state = self._tasking(assignment)
+        return state.active_time_seconds if state else 0
+
+    def get_return_reason(self, assignment):
+        state = self._tasking(assignment)
+        return state.return_reason if state else ""
     def validate(self, attrs):
         listing = attrs["listing"]
         user = self.context["request"].user
@@ -87,19 +108,41 @@ class AssignmentSerializer(serializers.ModelSerializer):
 
 class SubmissionSerializer(serializers.ModelSerializer):
     payout_phone = serializers.CharField(max_length=20, required=False, allow_blank=True, write_only=True)
+    attachment_ids = serializers.PrimaryKeyRelatedField(queryset=TaskingAttachment.objects.all(), many=True, required=False, write_only=True)
+    files = serializers.SerializerMethodField()
     class Meta:
         model = Submission
-        fields = ["id", "assignment", "worker", "message", "deliverable_url", "revision_number", "created_at", "payout_phone"]
+        fields = ["id", "assignment", "worker", "message", "deliverable_url", "revision_number", "created_at", "payout_phone", "attachment_ids", "files"]
         read_only_fields = ["id", "worker", "revision_number", "created_at"]
+
+    def get_files(self, submission):
+        request = self.context.get("request")
+        return [{
+            "id": item.id,
+            "file_name": item.file_name,
+            "content_type": item.content_type,
+            "size_bytes": item.size_bytes,
+            "download_url": request.build_absolute_uri(f"/api/v1/tasking-attachments/{item.id}/download/") if request else f"/api/v1/tasking-attachments/{item.id}/download/",
+        } for item in submission.attachments.all()]
+
     def validate_assignment(self, assignment):
         if assignment.worker_id != self.context["request"].user.id:
             raise serializers.ValidationError("Only the assigned worker can submit work.")
         if assignment.status not in [Assignment.Status.ACTIVE, Assignment.Status.REVISION]:
             raise serializers.ValidationError("This assignment is not accepting a submission.")
+        try:
+            consented = assignment.tasking.consent_status == TaskingWorkspace.ConsentStatus.ACCEPTED
+        except TaskingWorkspace.DoesNotExist:
+            consented = False
+        if not consented:
+            raise serializers.ValidationError("Accept the task consent before submitting work.")
         return assignment
 
     def validate(self, attrs):
         assignment = attrs["assignment"]
+        attachments = attrs.get("attachment_ids", [])
+        if any(item.assignment_id != assignment.id or item.uploaded_by_id != self.context["request"].user.id for item in attachments):
+            raise serializers.ValidationError({"attachment_ids": "Each file must belong to this assignment and be uploaded by you."})
         supplied = attrs.pop("payout_phone", "").strip()
         existing = assignment.payout_phone or (assignment.application.payout_phone if assignment.application_id else "")
         try:
@@ -118,12 +161,33 @@ class SubmissionSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
+        attachments = validated_data.pop("attachment_ids", [])
         payout_phone = validated_data.pop("_validated_payout_phone")
         assignment = validated_data["assignment"]
         if assignment.payout_phone != payout_phone:
             assignment.payout_phone = payout_phone
             assignment.save(update_fields=["payout_phone", "updated_at"])
-        return super().create(validated_data)
+        submission = super().create(validated_data)
+        submission.attachments.set(attachments)
+        return submission
+
+
+class TaskingAttachmentSerializer(serializers.ModelSerializer):
+    download_url = serializers.SerializerMethodField()
+    class Meta:
+        model = TaskingAttachment
+        fields = ["id", "file_name", "content_type", "size_bytes", "created_at", "download_url"]
+
+    def get_download_url(self, attachment):
+        request = self.context.get("request")
+        path = f"/api/v1/tasking-attachments/{attachment.id}/download/"
+        return request.build_absolute_uri(path) if request else path
+
+
+class TaskingActivityEventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TaskingActivityEvent
+        fields = ["id", "event_type", "details", "created_at"]
 
 class AssignmentEventSerializer(serializers.ModelSerializer):
     class Meta:

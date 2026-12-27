@@ -2,6 +2,7 @@ import React, { Component } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './styles.css';
+import './brand.css';
 
 class AdminAppErrorBoundary extends Component<React.PropsWithChildren, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
