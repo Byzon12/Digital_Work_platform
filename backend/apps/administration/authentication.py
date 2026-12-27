@@ -9,6 +9,9 @@ class AdminAwareJWTAuthentication(JWTAuthentication):
 
     def get_user(self, validated_token):
         user = super().get_user(validated_token)
+        account_version = validated_token.get("account_session_version")
+        if account_version is None or account_version != user.account_session_version:
+            raise AuthenticationFailed("This account session was revoked. Sign in again.")
         token_version = validated_token.get("admin_session_version")
         if user.is_staff:
             if token_version is None:

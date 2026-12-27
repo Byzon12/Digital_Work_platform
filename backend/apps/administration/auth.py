@@ -6,7 +6,6 @@ from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.tokens import EmailOrUsernameTokenSerializer
 from .models import AdminAccountSecurityState, AdminAuditEvent, AdminAuthAttempt
-from .totp import verify_code
 
 
 class AdminTokenSerializer(EmailOrUsernameTokenSerializer):
@@ -32,16 +31,13 @@ class AdminTokenSerializer(EmailOrUsernameTokenSerializer):
         except AuthenticationFailed:
             _record_attempt(user, identifier, "failed", "credentials_rejected")
             raise
-        if not verify_code(user.username, self.initial_data.get("otp", "")):
-            _record_attempt(user, identifier, "failed", "mfa_rejected")
-            raise AuthenticationFailed("A valid six-digit administrator MFA code is required.")
         access_token = AccessToken(tokens["access"])
         state, _ = AdminAccountSecurityState.objects.get_or_create(user=user)
         access_token["admin_session_version"] = state.session_version
         access_token.set_exp(lifetime=timedelta(hours=1))
         tokens["access"] = str(access_token)
         AdminAuditEvent.objects.create(actor=user, action="auth.login", target_type="admin_session")
-        _record_attempt(user, identifier, "success", "mfa_verified")
+        _record_attempt(user, identifier, "success", "password_verified")
         return tokens
 
 

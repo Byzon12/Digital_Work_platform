@@ -5,17 +5,24 @@ from django.db.models import Q
 from apps.organizations.models import Organization
 
 class LedgerAccount(models.Model):
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="ledger_accounts")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="ledger_accounts")
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.PROTECT, related_name="ledger_accounts")
     system_code = models.CharField(max_length=48, blank=True)
+    retained_owner_reference = models.CharField(max_length=80, blank=True)
     currency = models.CharField(max_length=3)
     created_at = models.DateTimeField(auto_now_add=True)
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=(Q(user__isnull=False, organization__isnull=True, system_code="") | Q(user__isnull=True, organization__isnull=False, system_code="") | Q(user__isnull=True, organization__isnull=True) & ~Q(system_code="")), name="ledger_account_has_one_owner"),
+            models.CheckConstraint(condition=(
+                Q(user__isnull=False, organization__isnull=True, system_code="", retained_owner_reference="") |
+                Q(user__isnull=True, organization__isnull=False, system_code="", retained_owner_reference="") |
+                Q(user__isnull=True, organization__isnull=True, retained_owner_reference="") & ~Q(system_code="") |
+                Q(user__isnull=True, organization__isnull=True, system_code="") & ~Q(retained_owner_reference="")
+            ), name="ledger_account_has_one_owner"),
             models.UniqueConstraint(fields=["user", "currency"], condition=Q(user__isnull=False), name="unique_user_ledger_currency"),
             models.UniqueConstraint(fields=["organization", "currency"], condition=Q(organization__isnull=False), name="unique_org_ledger_currency"),
             models.UniqueConstraint(fields=["system_code", "currency"], condition=~Q(system_code=""), name="unique_system_ledger_currency"),
+            models.UniqueConstraint(fields=["retained_owner_reference", "currency"], condition=~Q(retained_owner_reference=""), name="unique_retained_owner_ledger_currency"),
         ]
 
 

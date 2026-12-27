@@ -8,6 +8,7 @@ import {
 import SystemOperations, { RoleManagementPage } from './SystemOperations';
 import ClientTelemetryPanel, { type ClientTelemetry } from './ClientTelemetryPanel';
 import AdminAccountSettings from './AdminAccountSettings';
+import AccountManagementPage from './AccountManagement';
 import { handleAdminUnauthorized } from './adminSession';
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
@@ -35,15 +36,28 @@ async function request<T>(path: string, token?: string, init: RequestInit = {}):
   }
   return response.json() as Promise<T>;
 }
-const navGroups = [
+type NavEntry = { label: string; icon: typeof LayoutDashboard; children?: { label: string; page: string }[] };
+const navGroups: { title: string; items: NavEntry[] }[] = [
   { title: 'Overview', items: [{ label: 'Dashboard', icon: LayoutDashboard }, { label: 'Analytics', icon: BarChart3 }, { label: 'Live monitoring', icon: Activity }] },
-  { title: 'Management', items: [{ label: 'Workers', icon: UserRound }, { label: 'Employers', icon: Building2 }, { label: 'Jobs & projects', icon: BriefcaseBusiness }, { label: 'Tasks', icon: ClipboardList }, { label: 'Quality assurance', icon: ClipboardCheck }] },
+  { title: 'Management', items: [
+    { label: 'Workers', icon: UserRound, children: [
+      { label: 'All workers', page: 'Workers:all' }, { label: 'Active workers', page: 'Workers:active' },
+      { label: 'Pending verification', page: 'Workers:pending-verification' }, { label: 'Suspended workers', page: 'Workers:suspended' },
+      { label: 'Account management', page: 'Workers:account-management' },
+    ] },
+    { label: 'Employers', icon: Building2, children: [
+      { label: 'All employers', page: 'Employers:all' }, { label: 'Active employers', page: 'Employers:active' },
+      { label: 'Pending verification', page: 'Employers:pending-verification' }, { label: 'Suspended employers', page: 'Employers:suspended' },
+      { label: 'Organizations', page: 'Employers:organizations' }, { label: 'Account management', page: 'Employers:account-management' },
+    ] },
+    { label: 'Jobs & projects', icon: BriefcaseBusiness }, { label: 'Tasks', icon: ClipboardList }, { label: 'Quality assurance', icon: ClipboardCheck },
+  ] },
   { title: 'Finance', items: [{ label: 'Transactions', icon: ArrowDownLeft }, { label: 'Withdrawals', icon: ArrowUpRight }, { label: 'Revenue', icon: CircleDollarSign }] },
   { title: 'System', items: [{ label: 'Operations & Security', icon: Shield }, { label: 'Identity & access', icon: LockKeyhole }, { label: 'Disputes', icon: AlertCircle }, { label: 'Announcements', icon: Bell }, { label: 'System health', icon: Activity }, { label: 'Security', icon: Shield }, { label: 'Audit logs', icon: FileClock }, { label: 'Settings', icon: Settings }] },
 ];
 const pagePermissions: Record<string, string[]> = {
   Dashboard: ['dashboard.view'], Analytics: ['analytics.view'], 'Live monitoring': ['live_monitoring.view'],
-  Workers: ['workers.view'], Employers: ['organizations.view'], 'Jobs & projects': ['listings.view'],
+  Workers: ['workers.view'], Employers: ['employers.view', 'organizations.view'], 'Employers:organizations': ['organizations.view'], 'Jobs & projects': ['listings.view'],
   Tasks: ['tasks.view'], 'Quality assurance': ['tasks.view'], Disputes: ['disputes.view'],
   Transactions: ['transactions.view'], Withdrawals: ['payouts.view'], Revenue: ['revenue.view'],
   'Operations & Security': ['security_operations.view', 'infrastructure.view', 'database.view', 'backups.view'],
@@ -54,7 +68,11 @@ const pagePermissions: Record<string, string[]> = {
 
 function can(admin: Admin, resource: string, action: string = 'view') { return admin.permissions.includes(`${resource}.${action}`); }
 function canAny(admin: Admin, permissionKeys: string[]) { return permissionKeys.some(key => admin.permissions.includes(key)); }
-function canOpenPage(admin: Admin, page: string) { return canAny(admin, pagePermissions[page] ?? []); }
+function canOpenPage(admin: Admin, page: string) {
+  if (page === 'Employers:organizations') return can(admin, 'organizations', 'view');
+  const base = page.split(':')[0];
+  return canAny(admin, pagePermissions[base] ?? []);
+}
 
 function fmtNumber(value: number) { return new Intl.NumberFormat('en').format(value); }
 function fmtDate(value: string) { return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); }
@@ -69,6 +87,7 @@ export default function App() {
   const [page, setPage] = useState('Dashboard');
   const [error, setError] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({ Workers: true, Employers: true });
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
@@ -95,21 +114,29 @@ export default function App() {
   }} />;
 
   function navigate(label: string) { setPage(label); setQuery(''); setSearch(''); setMenuOpen(false); }
-  const selectedGroup = navGroups.flatMap(group => group.items).find(item => item.label === page);
+  const adminRoleLabel = admin.role.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+  const currentPageLabel = page.includes(':') ? page.split(':')[1].split('-').map(word => word[0]?.toUpperCase() + word.slice(1)).join(' ') : page;
   return <div className="admin-app">
     <aside className={`admin-sidebar ${menuOpen ? 'open' : ''}`}>
-      <div className="admin-brand"><span className="brand-glyph"><Sparkles size={19}/></span><span>DigitalWorkPlatform<small>SUPER ADMIN</small></span><button className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><XCircle size={19}/></button></div>
+      <div className="admin-brand"><span className="brand-glyph"><Sparkles size={19}/></span><span>DigitalWorkPlatform<small>{adminRoleLabel.toUpperCase()}</small></span><button className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><XCircle size={19}/></button></div>
       <div className="sidebar-search"><Search size={16}/><input placeholder="Search modules" value={search} onChange={event => setSearch(event.target.value)}/><kbd>/</kbd></div>
       <nav>{navGroups.map(group => {
-        const items = group.items.filter(item => (canOpenPage(admin, item.label) && item.label.toLowerCase().includes(search.toLowerCase())));
+        const items = group.items.filter(item => canOpenPage(admin, item.label) && (item.label.toLowerCase().includes(search.toLowerCase()) || item.children?.some(child => canOpenPage(admin, child.page) && child.label.toLowerCase().includes(search.toLowerCase()))));
         if (!items.length) return null;
-        return <div className="nav-group" key={group.title}><div className="nav-caption">{group.title}</div>{items.map(({ label, icon: Icon }) => <button key={label} className={page === label ? 'nav-active' : ''} onClick={() => navigate(label)}><Icon size={16}/><span>{label}</span>{label === 'Dashboard' && <span className="nav-dot"/>}</button>)}</div>;
+        return <div className="nav-group" key={group.title}><div className="nav-caption">{group.title}</div>{items.map(({ label, icon: Icon, children }) => {
+          const filteredChildren = children?.filter(child => canOpenPage(admin, child.page) && child.label.toLowerCase().includes(search.toLowerCase()));
+          const expanded = expandedMenus[label] ?? false;
+          return <div className="nav-expandable" key={label}>
+            <div className={`nav-entry ${page === label || page.startsWith(label + ':') ? 'nav-active' : ''}`}><button onClick={() => navigate(children ? `${label}:all` : label)}><Icon size={16}/><span>{label}</span>{label === 'Dashboard' && <span className="nav-dot"/>}</button>{children && <button className="nav-expand-toggle" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded} onClick={() => setExpandedMenus(previous => ({ ...previous, [label]: !expanded }))}><ChevronDown size={14}/></button>}</div>
+            {children && expanded && <div className="nav-children">{filteredChildren?.map(child => <button key={child.page} className={page === child.page ? 'nav-child-active' : ''} onClick={() => navigate(child.page)}>{child.label}</button>)}</div>}
+          </div>;
+        })}</div>;
       })}</nav>
       <div className="sidebar-bottom"><div className="secure-label"><ShieldCheck size={16}/><span><b>Admin session</b><small>Protected workspace</small></span><span className="online-dot"/></div><button className="logout-button" onClick={logout}><LogOut size={16}/> Sign out</button></div>
     </aside>
     {menuOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setMenuOpen(false)}/>}
     <main className="admin-main">
-      <header className="admin-topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><div className="breadcrumbs"><span>Admin</span><b>/</b><strong>{page}</strong></div><div className="topbar-right">{(can(admin, 'system_health', 'view') || can(admin, 'live_monitoring', 'view')) && <AdminSystemStatus token={token} live={!can(admin, 'system_health', 'view')}/>}<button className="top-icon" aria-label="Notifications"><Bell size={17}/><i/></button><button className="admin-profile"><span className="profile-avatar">{admin.display_name.slice(0, 1).toUpperCase()}</span><span><b>{admin.display_name}</b><small>{admin.role.replace('_', ' ')}</small></span><ChevronDown size={15}/></button></div></header>
+      <header className="admin-topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><div className="breadcrumbs"><span>Admin</span><b>/</b><strong>{currentPageLabel}</strong></div><div className="topbar-right">{(can(admin, 'system_health', 'view') || can(admin, 'live_monitoring', 'view')) && <AdminSystemStatus token={token} live={!can(admin, 'system_health', 'view')}/>}<button className="top-icon" aria-label="Notifications"><Bell size={17}/><i/></button><button className="admin-profile"><span className="profile-avatar">{admin.display_name.slice(0, 1).toUpperCase()}</span><span><b>{admin.display_name}</b><small>{adminRoleLabel}</small></span><ChevronDown size={15}/></button></div></header>
       {error && <div className="global-error"><AlertCircle size={17}/>{error}<button onClick={() => setError('')}><XCircle size={15}/></button></div>}
       {!canOpenPage(admin, page) && <div className="page-content"><Panel title="Access not granted" subtitle="Your current administrator permissions do not allow this module."><EmptyState title="Module access is restricted" body="Ask a Super Admin to review the role's resource permissions in Identity & access."/></Panel></div>}
       {page === 'Dashboard' && canOpenPage(admin, page) && <Dashboard token={token} permissions={admin.permissions} setPage={navigate} setError={setError}/>}
@@ -119,14 +146,14 @@ export default function App() {
       {page === 'Operations & Security' && canOpenPage(admin, page) && <SystemOperations token={token} role={admin.role} permissions={admin.permissions}/>}
       {page === 'Security' && canOpenPage(admin, page) && <SystemOperations token={token} role={admin.role} permissions={admin.permissions} defaultTab="Security"/>}
       {page === 'Identity & access' && canOpenPage(admin, page) && <RoleManagementPage token={token} currentAdminId={admin.id}/>}
-      {page === 'Workers' && canOpenPage(admin, page) && <UsersPage token={token} role="worker" canUpdate={can(admin, 'workers', 'update')} canExport={can(admin, 'workers', 'export')} setError={setError}/>}
-      {page === 'Employers' && canOpenPage(admin, page) && <OrganizationsPage token={token} canApprove={can(admin, 'organizations', 'approve')} canUpdate={can(admin, 'organizations', 'update')} canExport={can(admin, 'organizations', 'export')} setError={setError}/>}
+      {page.startsWith('Workers') && canOpenPage(admin, page) && <AccountManagementPage token={token} role="worker" filter={page.split(':')[1] ?? 'all'} canEdit={can(admin, 'workers', 'update') && can(admin, 'account_profiles', 'update')} canExport={can(admin, 'workers', 'export')} canVerify={can(admin, 'account_verification', 'approve')} canSecurityView={can(admin, 'account_security', 'view')} canSecurityManage={can(admin, 'account_security', 'update')} canDelete={admin.role === 'super_admin' && can(admin, 'workers', 'delete')} canViewOrganizations={can(admin, 'organizations', 'view')} canManageOrganizations={can(admin, 'organizations', 'update')} canVerifyOrganizations={can(admin, 'organizations', 'approve')} setError={setError}/>}
+      {page.startsWith('Employers') && canOpenPage(admin, page) && <AccountManagementPage token={token} role="employer" filter={page.split(':')[1] ?? 'all'} canEdit={can(admin, 'employers', 'update') && can(admin, 'account_profiles', 'update')} canExport={page === 'Employers:organizations' ? can(admin, 'organizations', 'export') : can(admin, 'employers', 'export')} canVerify={can(admin, 'account_verification', 'approve')} canSecurityView={can(admin, 'account_security', 'view')} canSecurityManage={can(admin, 'account_security', 'update')} canDelete={admin.role === 'super_admin' && can(admin, 'employers', 'delete')} canViewOrganizations={can(admin, 'organizations', 'view')} canManageOrganizations={can(admin, 'organizations', 'update')} canVerifyOrganizations={can(admin, 'organizations', 'approve')} setError={setError}/>}
       {page === 'Jobs & projects' && canOpenPage(admin, page) && <ListingsPage token={token} canApprove={can(admin, 'listings', 'approve')} canUpdate={can(admin, 'listings', 'update')} canExport={can(admin, 'listings', 'export')} setError={setError}/>}
       {page === 'Tasks' && canOpenPage(admin, page) && <TasksPage token={token} canExport={can(admin, 'tasks', 'export')} setError={setError}/>}
       {page === 'Quality assurance' && canOpenPage(admin, page) && <TasksPage token={token} canExport={can(admin, 'tasks', 'export')} setError={setError} quality/>}
       {page === 'Transactions' && canOpenPage(admin, page) && <TransactionsPage token={token} resource="transactions" canExport={can(admin, 'transactions', 'export')} setError={setError}/>}
       {page === 'Revenue' && canOpenPage(admin, page) && <TransactionsPage token={token} resource="revenue" canExport={can(admin, 'revenue', 'export')} setError={setError} revenue/>}
-      {page === 'Settings' && canOpenPage(admin, page) && <AdminAccountSettings token={token} role={admin.role} onLogout={logout}/>}
+      {page === 'Settings' && canOpenPage(admin, page) && <AdminAccountSettings token={token} onLogout={logout}/>}
       {(page === 'Withdrawals' || page === 'Disputes' || page === 'Announcements') && canOpenPage(admin, page) && <RoadmapPage page={page} />}
       {page === 'Audit logs' && canOpenPage(admin, page) && <AuditPage token={token} canExport={can(admin, 'audit_logs', 'export')} setError={setError}/>}
     </main>
@@ -134,17 +161,17 @@ export default function App() {
 }
 
 function Login({ onSuccess, busy, setBusy }: { onSuccess: (token: string, admin: Admin) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
-  const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [otp, setOtp] = useState(''); const [error, setError] = useState('');
+  const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [error, setError] = useState('');
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
-      const pair = await request<{ access: string }>('/auth/token/', undefined, { method: 'POST', body: JSON.stringify({ username: email, password, otp }) });
+      const pair = await request<{ access: string }>('/auth/token/', undefined, { method: 'POST', body: JSON.stringify({ username: email, password }) });
       const profile = await request<Admin>('/me/', pair.access);
       onSuccess(pair.access, profile);
     } catch (err) { setError(err instanceof Error ? err.message : 'Secure sign in failed.'); }
     finally { setBusy(false); }
   }
-  return <main className="login-screen"><section className="login-card"><div className="login-logo"><span className="brand-glyph"><Sparkles size={19}/></span><span>WorkPlatform<small>SUPER ADMIN</small></span></div><div className="login-lock"><LockKeyhole size={20}/><span>Authorized personnel only</span></div><h1>Admin sign in</h1><p>Use your provisioned administrator account and MFA code.</p><form onSubmit={submit}><label>Administrative email or username<input autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="admin@example.com"/></label><label>Password<input autoComplete="current-password" required type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password"/></label><label>Authenticator code<input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit MFA code"/></label>{error && <div className="login-error"><AlertCircle size={15}/>{error}</div>}<button disabled={busy}>{busy ? 'Verifying…' : 'Secure sign in'} <span>→</span></button></form><div className="mfa-note"><ShieldCheck size={16}/><span><b>Multi-factor authentication required</b><small>Admin access is audited and limited to provisioned staff.</small></span></div></section><div className="login-decoration"><div className="decor-orbit orbit-one"/><div className="decor-orbit orbit-two"/><div className="decor-core"><Shield size={45}/></div><span>PLATFORM OPERATIONS</span></div></main>;
+  return <main className="login-screen"><section className="login-card"><div className="login-logo"><span className="brand-glyph"><Sparkles size={19}/></span><span>WorkPlatform<small>SUPER ADMIN</small></span></div><div className="login-lock"><LockKeyhole size={20}/><span>Authorized personnel only</span></div><h1>Admin sign in</h1><p>Sign in with your administrator username and password.</p><form onSubmit={submit}><label>Administrative email or username<input autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="admin@example.com"/></label><label>Password<input autoComplete="current-password" required type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password"/></label>{error && <div className="login-error"><AlertCircle size={15}/>{error}</div>}<button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <span>→</span></button></form><div className="mfa-note"><ShieldCheck size={16}/><span><b>Administrator access is audited</b><small>Only active, authorized staff can sign in.</small></span></div></section><div className="login-decoration"><div className="decor-orbit orbit-one"/><div className="decor-orbit orbit-two"/><div className="decor-core"><Shield size={45}/></div><span>PLATFORM OPERATIONS</span></div></main>;
 }
 
 function PageHeading({ eyebrow, title, description, action }: { eyebrow?: string; title: string; description?: string; action?: React.ReactNode }) {
@@ -332,7 +359,7 @@ function RoadmapPage({ page }: { page: string }) {
     Withdrawals: ['No withdrawal request workflow yet', 'The current finance app stores immutable ledger entries but has no payout request/provider state. This module will become actionable when withdrawal eligibility, provider callbacks and reconciliation records are implemented.'],
     Disputes: ['Dispute workflow is not configured', 'Assignment statuses include a disputed state, but evidence, case ownership, appeals and resolution actions are not yet modeled.'],
     Announcements: ['Announcement publishing is not configured', 'Platform-wide notices need a content model, audience controls, delivery status and an audit trail before they can be published here.'],
-    Security: ['Security controls overview', 'Administrator access requires a provisioned staff account, a password and a TOTP code. Session revocation, delegated role administration and security alert ingestion are not yet connected.'],
+    Security: ['Security controls overview', 'Administrator access currently uses an active staff account and password. Role permissions, session revocation, and the audit trail are enforced by the platform.'],
     Settings: ['Platform settings are not exposed', 'Configuration changes need typed settings, change review and audit policies before administrators can edit them here.'],
   };
   const [title, body] = details[page];

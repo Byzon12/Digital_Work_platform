@@ -1,5 +1,6 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework.throttling import ScopedRateThrottle
 
 from .auth import AdminTokenSerializer
 from .views import (
@@ -23,12 +24,16 @@ from .views import (
     AdminTaskListView,
     AdminTransactionListView,
     AdminUserActionView,
+    AdminUserDetailView,
     AdminUserListView,
+    AdminUserSecurityView,
 )
 
 
 class AdminTokenView(TokenObtainPairView):
     serializer_class = AdminTokenSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "admin_login"
 
 
 urlpatterns = [
@@ -37,6 +42,8 @@ urlpatterns = [
     path("overview/", AdminOverviewView.as_view(), name="admin-overview"),
     path("users/", AdminUserListView.as_view(), name="admin-users"),
     path("users/<int:pk>/action/", AdminUserActionView.as_view(), name="admin-user-action"),
+    path("users/<int:pk>/security/", AdminUserSecurityView.as_view(), name="admin-user-security"),
+    path("users/<int:pk>/", AdminUserDetailView.as_view(), name="admin-user-detail"),
     path("organizations/", AdminOrganizationListView.as_view(), name="admin-organizations"),
     path("organizations/<int:pk>/action/", AdminOrganizationActionView.as_view(), name="admin-organization-action"),
     path("listings/", AdminListingListView.as_view(), name="admin-listings"),

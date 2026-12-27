@@ -25,7 +25,8 @@ class WorkListing(models.Model):
         ONSITE = "onsite", "On site"
         HYBRID = "hybrid", "Hybrid"
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT, related_name="listings")
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_listings")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="created_listings")
     category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="listings")
     title = models.CharField(max_length=200)
     description = models.TextField()

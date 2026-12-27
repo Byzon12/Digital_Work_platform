@@ -2,14 +2,18 @@ from datetime import timedelta
 import csv
 from io import StringIO
 import os
+import re
+import smtplib
 import shutil
 import time
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.forms import PasswordResetForm
 from django.contrib.auth.models import Group
 from django.http import HttpResponse
 from django.db import connection, transaction
 from django.db.models import Avg, Count, F, Max, Q, Sum
+from django.db.models.deletion import ProtectedError
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers, status
@@ -18,13 +22,15 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.finance.models import LedgerEntry, LedgerTransaction
+from apps.accounts.models import AccountLoginEvent
+from apps.accounts.session_security import revoke_all_user_sessions
+from apps.finance.models import LedgerAccount, LedgerEntry, LedgerTransaction
 from apps.finance.models import ListingEscrow
 from apps.finance import daraja
 from apps.finance.services import begin_refund, ensure_mock_funding
 from apps.marketplace.models import WorkListing
 from apps.organizations.models import Organization
-from apps.work.models import Application, Assignment
+from apps.work.models import Application, Assignment, Submission
 from .models import (
     AdminAccountSecurityState,
     AdminAuditEvent,
@@ -49,7 +55,6 @@ from .permissions import (
     permissions_for_user,
 )
 from .serializers import AdminAuditEventSerializer, ClientTelemetryReportSerializer
-from .totp import verify_code
 
 
 def audit(request, action, target_type, target_id="", reason="", details=None):
@@ -211,10 +216,38 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = get_user_model()
-        fields = ["id", "username", "display_name", "email", "account_type", "is_active", "is_staff", "is_superuser", "date_joined", "groups"]
+        fields = ["id", "username", "display_name", "email", "phone_number", "account_type", "is_active",
+                  "is_verified", "verified_at", "is_staff", "is_superuser", "date_joined", "last_login", "groups"]
 
     def get_groups(self, obj):
         return list(obj.groups.values_list("name", flat=True))
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if request and not has_admin_permission(request.user, "account_profiles", "view"):
+            email = str(data.get("email", ""))
+            local, _, domain = email.partition("@")
+            data["email"] = f"{local[:1]}***@{domain}" if domain else "Restricted"
+            data.pop("username", None)
+            data.pop("phone_number", None)
+            data.pop("groups", None)
+        return data
+
+
+class AdminAccountProfileSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = get_user_model()
+        fields = ["first_name", "last_name", "display_name", "email", "phone_number"]
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+    def validate_phone_number(self, value):
+        value = value.strip()
+        if value and not re.fullmatch(r"[0-9+() -]{7,32}", value):
+            raise serializers.ValidationError("Enter a valid phone number.")
+        return value
 
 
 class AdminUserListView(generics.ListAPIView):
@@ -242,43 +275,322 @@ class AdminUserListView(generics.ListAPIView):
             qs = qs.none()
         if status_value in {"true", "false"}:
             qs = qs.filter(is_active=status_value == "true")
+        verified = self.request.query_params.get("verified")
+        if verified in {"true", "false"}:
+            qs = qs.filter(is_verified=verified == "true")
         return qs
 
 
+def account_organization_queryset(user):
+    return Organization.objects.filter(
+        Q(created_by=user) | Q(memberships__user=user)
+    ).distinct()
+
+
+def account_deletion_eligibility(user):
+    blockers = []
+    if user.account_type == "worker":
+        unresolved_applications = Application.objects.filter(
+            worker=user, status__in=[Application.Status.PENDING, Application.Status.ACCEPTED]
+        ).count()
+        active_assignments = Assignment.objects.filter(
+            worker=user,
+            status__in=[Assignment.Status.ACTIVE, Assignment.Status.SUBMITTED,
+                        Assignment.Status.REVISION, Assignment.Status.DISPUTED],
+        ).count()
+        unsettled_assignments = Assignment.objects.filter(
+            worker=user, payment_status__in=[Assignment.PaymentStatus.PENDING, Assignment.PaymentStatus.FAILED]
+        ).count()
+        if unresolved_applications:
+            blockers.append(f"{unresolved_applications} pending or accepted application(s) must be resolved.")
+        if active_assignments:
+            blockers.append(f"{active_assignments} active, submitted, revision, or disputed assignment(s) must be resolved.")
+        if unsettled_assignments:
+            blockers.append(f"{unsettled_assignments} assignment payment(s) need reconciliation.")
+    else:
+        organizations = account_organization_queryset(user)
+        open_listings = WorkListing.objects.filter(
+            organization__in=organizations,
+            status__in=[WorkListing.Status.DRAFT, WorkListing.Status.PENDING_REVIEW,
+                        WorkListing.Status.OPEN, WorkListing.Status.PAUSED],
+        ).count()
+        unresolved_applications = Application.objects.filter(
+            listing__organization__in=organizations, status=Application.Status.PENDING
+        ).count()
+        active_assignments = Assignment.objects.filter(
+            listing__organization__in=organizations,
+            status__in=[Assignment.Status.ACTIVE, Assignment.Status.SUBMITTED,
+                        Assignment.Status.REVISION, Assignment.Status.DISPUTED],
+        ).count()
+        unsettled_assignments = Assignment.objects.filter(
+            listing__organization__in=organizations,
+            payment_status__in=[Assignment.PaymentStatus.PENDING, Assignment.PaymentStatus.FAILED],
+        ).count()
+        unresolved_escrows = ListingEscrow.objects.filter(
+            listing__organization__in=organizations,
+        ).exclude(status__in=[ListingEscrow.Status.PAID, ListingEscrow.Status.REFUNDED]).count()
+        if open_listings:
+            blockers.append(f"{open_listings} draft, pending, open, or paused listing(s) must be closed or resolved.")
+        if unresolved_applications:
+            blockers.append(f"{unresolved_applications} pending application(s) must be resolved.")
+        if active_assignments:
+            blockers.append(f"{active_assignments} active, submitted, revision, or disputed assignment(s) must be resolved.")
+        if unsettled_assignments:
+            blockers.append(f"{unsettled_assignments} assignment payment(s) need reconciliation.")
+        if unresolved_escrows:
+            blockers.append(f"{unresolved_escrows} escrow(s) must be paid or refunded.")
+    ledger_records = LedgerEntry.objects.filter(
+        account__in=LedgerAccount.objects.filter(
+            Q(user=user) | Q(organization__in=account_organization_queryset(user))
+        )
+    ).count()
+    return {"eligible": not blockers, "blockers": blockers, "financial_records_preserved": ledger_records}
+
+
+class AdminUserDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
+
+    def get_admin_permission(self, request):
+        account_type = get_user_model().objects.filter(pk=self.kwargs.get("pk"), is_staff=False).values_list(
+            "account_type", flat=True
+        ).first()
+        resource = "workers" if account_type == "worker" else "employers"
+        if request.method == "PATCH":
+            return ("account_profiles", "update")
+        return (resource, "view")
+
+    def get_target(self, request):
+        try:
+            target = get_user_model().objects.get(pk=self.kwargs["pk"], is_staff=False)
+        except get_user_model().DoesNotExist:
+            return None
+        self.check_object_permissions(request, target)
+        return target
+
+    def get(self, request, pk):
+        target = self.get_target(request)
+        if target is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        data = {"account": AdminUserSerializer(target, context={"request": request}).data}
+        if has_admin_permission(request.user, "organizations", "view") and target.account_type == "employer":
+            orgs = account_organization_queryset(target).select_related("created_by").order_by("-created_at")
+            data["organizations"] = [{
+                "id": org.pk, "name": org.name, "slug": org.slug, "country_code": org.country_code,
+                "verified": org.is_verified, "created_at": org.created_at,
+                "members": org.memberships.count(), "listings": org.listings.count(),
+            } for org in orgs]
+        if has_admin_permission(request.user, "tasks", "view"):
+            if target.account_type == "worker":
+                data["work_activity"] = {
+                    "applications": Application.objects.filter(worker=target).count(),
+                    "assignments": Assignment.objects.filter(worker=target).count(),
+                    "submissions": Submission.objects.filter(worker=target).count(),
+                }
+            else:
+                orgs = account_organization_queryset(target)
+                data["work_activity"] = {
+                    "listings": WorkListing.objects.filter(organization__in=orgs).count(),
+                    "applications": Application.objects.filter(listing__organization__in=orgs).count(),
+                    "assignments": Assignment.objects.filter(listing__organization__in=orgs).count(),
+                }
+        if has_admin_permission(request.user, "transactions", "view"):
+            orgs = account_organization_queryset(target) if target.account_type == "employer" else Organization.objects.none()
+            accounts = LedgerAccount.objects.filter(Q(user=target) | Q(organization__in=orgs))
+            entries = LedgerEntry.objects.filter(account__in=accounts).select_related("transaction", "account")
+            data["financial_activity"] = {
+                "entry_count": entries.count(),
+                "by_currency": list(entries.values("transaction__currency").annotate(
+                    debits_minor=Sum("debit_minor"), credits_minor=Sum("credit_minor"), entries=Count("pk")
+                ).order_by("transaction__currency")),
+                "recent_entries": [{
+                    "reference": entry.transaction.reference, "kind": entry.transaction.kind,
+                    "currency": entry.transaction.currency, "debit_minor": entry.debit_minor,
+                    "credit_minor": entry.credit_minor, "created_at": entry.created_at,
+                } for entry in entries.order_by("-created_at")[:20]],
+            }
+        if has_admin_permission(request.user, "audit_logs", "view"):
+            data["audit_history"] = list(AdminAuditEvent.objects.filter(
+                target_type="user", target_id=str(target.pk)
+            ).select_related("actor").order_by("-created_at").values(
+                "action", "reason", "created_at", "event_hash", actor_name=F("actor__display_name")
+            )[:25])
+        if request.user.is_superuser:
+            data["deletion_eligibility"] = account_deletion_eligibility(target)
+        return Response(data)
+
+    def patch(self, request, pk):
+        target = self.get_target(request)
+        if target is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        account_resource = "workers" if target.account_type == "worker" else "employers"
+        if not has_admin_permission(request.user, account_resource, "update"):
+            raise PermissionDenied("Your role cannot edit this account.")
+        reason = str(request.data.get("reason", "")).strip()
+        if not reason:
+            return Response({"detail": "Provide an administrative reason for the profile change."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AdminAccountProfileSerializer(target, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        changed_fields = sorted(serializer.validated_data.keys())
+        with transaction.atomic():
+            serializer.save()
+            audit(request, "user.profile_updated", "user", target.pk, reason, {"fields": changed_fields})
+        return Response({"account": AdminUserSerializer(target, context={"request": request}).data})
+
+
+class AdminUserSecurityView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
+
+    def get_admin_permission(self, request):
+        return ("account_security", "view" if request.method == "GET" else "update")
+
+    def get_target(self, request):
+        try:
+            target = get_user_model().objects.get(pk=self.kwargs["pk"], is_staff=False)
+        except get_user_model().DoesNotExist:
+            return None
+        self.check_object_permissions(request, target)
+        return target
+
+    def get(self, request, pk):
+        target = self.get_target(request)
+        if target is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+
+        tokens = list(OutstandingToken.objects.filter(user=target).order_by("-created_at")[:50])
+        blacklisted_ids = set(BlacklistedToken.objects.filter(token_id__in=[item.pk for item in tokens])
+                              .values_list("token_id", flat=True))
+        now = timezone.now()
+        sessions = [{"id": item.pk, "created_at": item.created_at, "expires_at": item.expires_at,
+                     "active": item.expires_at > now and item.pk not in blacklisted_ids,
+                     "revoked": item.pk in blacklisted_ids} for item in tokens]
+        history = list(AccountLoginEvent.objects.filter(account_id=target.pk).values(
+            "account_type", "outcome", "remote_address", "user_agent", "created_at"
+        )[:50])
+        audit(request, "user.login_history_viewed", "user", target.pk, "Administrator viewed account security history.")
+        return Response({"sessions": sessions, "login_history": history})
+
+    def post(self, request, pk):
+        target = self.get_target(request)
+        if target is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        action = str(request.data.get("action", "")).strip()
+        reason = str(request.data.get("reason", "")).strip()
+        if action not in {"send_password_reset", "revoke_sessions"} or not reason:
+            return Response({"detail": "Choose a supported security action and provide a reason."}, status=status.HTTP_400_BAD_REQUEST)
+        if action == "send_password_reset":
+            if not target.is_active:
+                return Response({"detail": "Reactivate the account before sending a password recovery email."}, status=status.HTTP_409_CONFLICT)
+            form = PasswordResetForm({"email": target.email})
+            if not form.is_valid():
+                return Response({"detail": "A password recovery link could not be prepared for this account."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                form.save(
+                    request=request, use_https=request.is_secure(),
+                      email_template_name="accounts/password_reset_email.html",
+                      subject_template_name="accounts/password_reset_subject.txt",
+                    extra_email_context={"site_name": "Digital Work Platform"},
+                )
+            except (smtplib.SMTPException, OSError):
+                return Response({"detail": "The password recovery email could not be delivered. Check the configured mail service."},
+                                status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            audit(request, "user.password_reset_requested", "user", target.pk, reason)
+            return Response({"detail": "A secure password recovery link was sent to the account email address."})
+        revoked = revoke_all_user_sessions(target)
+        audit(request, "user.sessions_revoked", "user", target.pk, reason, {"refresh_tokens_revoked": revoked})
+        return Response({"detail": "All account sessions were revoked.", "refresh_tokens_revoked": revoked})
+
+
 class AdminUserActionView(APIView):
-    admin_roles = {"support_admin"}
     permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
 
     def get_admin_permission(self, request):
         account_type = get_user_model().objects.filter(pk=self.kwargs.get("pk"), is_staff=False).values_list("account_type", flat=True).first()
-        return ("workers" if account_type == "worker" else "employers", "update")
+        resource = "workers" if account_type == "worker" else "employers"
+        action = request.data.get("action")
+        if action in {"verify", "unverify"}:
+            return ("account_verification", "approve")
+        if action == "delete":
+            return (resource, "delete")
+        return ("account_security", "update")
 
     def has_admin_object_permission(self, user, obj, action):
-        return not obj.is_staff or user.is_superuser
+        return (not obj.is_staff and obj.account_type in {"worker", "employer"}) or (obj.is_staff and user.is_superuser)
 
     def post(self, request, pk):
-        if request.user.pk == pk:
-            return Response({"detail": "You cannot suspend your own administrator account."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             target = get_user_model().objects.get(pk=pk)
         except get_user_model().DoesNotExist:
             return Response(status=status.HTTP_404_NOT_FOUND)
         self.check_object_permissions(request, target)
         if target.is_staff and not request.user.is_superuser:
-            raise PermissionDenied("Only a super administrator can manage staff accounts.")
-        action = request.data.get("action")
+            raise PermissionDenied("Only a Super Admin can manage administrative accounts.")
+        action = str(request.data.get("action", "")).strip()
         reason = str(request.data.get("reason", "")).strip()
-        if action not in {"suspend", "reactivate"} or not reason:
-            return Response({"detail": "Choose suspend or reactivate and provide a reason."}, status=status.HTTP_400_BAD_REQUEST)
-        if target.is_superuser and action == "suspend" and get_user_model().objects.filter(
-                is_staff=True, is_superuser=True, is_active=True).exclude(pk=target.pk).count() == 0:
-            return Response({"detail": "The last active Super Admin cannot be suspended."}, status=status.HTTP_400_BAD_REQUEST)
-        target.is_active = action == "reactivate"
-        target.save(update_fields=["is_active"])
-        if target.is_staff:
-            invalidate_admin_sessions(target)
-        audit(request, f"user.{action}", "user", target.pk, reason, {"is_active": target.is_active})
-        return Response(AdminUserSerializer(target).data)
+        if action not in {"suspend", "reactivate", "verify", "unverify", "delete"} or not reason:
+            return Response({"detail": "Choose a supported account action and provide a reason."}, status=status.HTTP_400_BAD_REQUEST)
+        if action == "delete":
+            if not request.user.is_superuser:
+                raise PermissionDenied("Permanent account deletion is restricted to Super Admins.")
+            if target.is_staff:
+                return Response({"detail": "Administrator accounts must be managed through Identity & access."},
+                                status=status.HTTP_400_BAD_REQUEST)
+            current_password = str(request.data.get("current_password", ""))
+            confirmation = str(request.data.get("confirmation", "")).strip()
+            if not current_password or not request.user.check_password(current_password):
+                return Response({"detail": "Super Admin password reauthentication failed."}, status=status.HTTP_403_FORBIDDEN)
+            if confirmation != f"DELETE {target.email}":
+                return Response({"detail": "Type the exact account deletion phrase to confirm."}, status=status.HTTP_400_BAD_REQUEST)
+            eligibility = account_deletion_eligibility(target)
+            if not eligibility["eligible"]:
+                return Response({"detail": "Resolve outstanding work and payment obligations before deleting this account.",
+                                 "blockers": eligibility["blockers"]}, status=status.HTTP_409_CONFLICT)
+            try:
+                with transaction.atomic():
+                    target = get_user_model().objects.select_for_update().get(pk=target.pk, is_staff=False)
+                    eligibility = account_deletion_eligibility(target)
+                    if not eligibility["eligible"]:
+                        return Response({"detail": "Resolve outstanding work and payment obligations before deleting this account.",
+                                         "blockers": eligibility["blockers"]}, status=status.HTTP_409_CONFLICT)
+                    # Keep ledger rows immutable and available for reconciliation, while removing the user identity.
+                    ledger_accounts = LedgerAccount.objects.filter(user=target).annotate(entry_count=Count("entries"))
+                    for ledger_account in ledger_accounts:
+                        if ledger_account.entry_count:
+                            ledger_account.user = None
+                            ledger_account.retained_owner_reference = f"deleted-user:{target.pk}"
+                            ledger_account.save(update_fields=["user", "retained_owner_reference"])
+                        else:
+                            ledger_account.delete()
+                    Application.objects.filter(worker=target).update(payout_phone="")
+                    Assignment.objects.filter(worker=target).update(payout_phone="")
+                    from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+                    token_ids = list(OutstandingToken.objects.filter(user=target).values_list("pk", flat=True))
+                    BlacklistedToken.objects.filter(token_id__in=token_ids).delete()
+                    OutstandingToken.objects.filter(pk__in=token_ids).delete()
+                    audit(request, "user.permanently_deleted", "user", target.pk, reason, {
+                        "account_type": target.account_type,
+                        "financial_records_preserved": eligibility["financial_records_preserved"],
+                    })
+                    target.delete()
+            except ProtectedError:
+                return Response({"detail": "This account is linked to retained records and cannot be deleted safely.",
+                                 "blockers": ["A protected financial, audit, or work record still references this account."]},
+                                status=status.HTTP_409_CONFLICT)
+            return Response({"deleted": True, "account_id": pk,
+                             "financial_records_preserved": eligibility["financial_records_preserved"]})
+
+        if action in {"suspend", "reactivate"}:
+            target.is_active = action == "reactivate"
+            target.save(update_fields=["is_active"])
+            revoked = revoke_all_user_sessions(target) if action == "suspend" else 0
+            audit(request, f"user.{action}", "user", target.pk, reason,
+                  {"is_active": target.is_active, "sessions_revoked": action == "suspend", "refresh_tokens_revoked": revoked})
+        else:
+            target.is_verified = action == "verify"
+            target.verified_at = timezone.now() if target.is_verified else None
+            target.save(update_fields=["is_verified", "verified_at"])
+            audit(request, f"user.{action}", "user", target.pk, reason, {"is_verified": target.is_verified})
+        return Response(AdminUserSerializer(target, context={"request": request}).data)
 
 
 ADMIN_ROLE_LABELS = {
@@ -367,13 +679,8 @@ class AdminAccountRoleView(APIView):
     def patch(self, request, pk):
         role = str(request.data.get("role", "")).strip()
         reason = str(request.data.get("reason", "")).strip()
-        otp = str(request.data.get("otp", "")).strip()
         if role not in ADMIN_ROLE_LABELS or len(reason) < 8:
             return Response({"detail": "Choose a role and enter a reason of at least 8 characters."}, status=status.HTTP_400_BAD_REQUEST)
-        if not verify_code(request.user.username, otp):
-            audit(request, "iam.role_change_rejected", "user", pk, "Step-up MFA was not verified.",
-                  {"requested_role": role})
-            return Response({"detail": "Enter the current six-digit Super Admin MFA code."}, status=status.HTTP_403_FORBIDDEN)
 
         User = get_user_model()
         if request.user.pk == pk:
@@ -399,8 +706,7 @@ class AdminAccountRoleView(APIView):
                     requested_role=role, reason=reason,
                 )
                 audit(request, "iam.role_change_requested", "user", target.pk, reason,
-                      {"request_id": pending.pk, "previous_role": previous_role, "requested_role": role,
-                       "step_up_mfa": True})
+                      {"request_id": pending.pk, "previous_role": previous_role, "requested_role": role})
                 return Response({"request": role_change_request_data(pending), "detail": "Sensitive role change is awaiting a second Super Admin approval."},
                                 status=status.HTTP_202_ACCEPTED)
 
@@ -411,8 +717,7 @@ class AdminAccountRoleView(APIView):
 
             apply_admin_role(target, role)
             audit(request, "iam.role_changed", "user", target.pk, reason,
-                  {"previous_role": previous_role, "new_role": role, "step_up_mfa": True,
-                   "session_invalidated": True})
+                  {"previous_role": previous_role, "new_role": role, "session_invalidated": True})
         target.refresh_from_db()
         return Response(iam_account_data(target))
 
@@ -426,7 +731,15 @@ class AdminRoleChangeRequestsView(APIView):
         rows = AdminRoleChangeRequest.objects.filter(status=AdminRoleChangeRequest.Status.PENDING).select_related(
             "target", "requested_by", "approved_by"
         )
-        return Response({"results": [role_change_request_data(item) for item in rows]})
+        single_super_admin = get_user_model().objects.filter(
+            is_staff=True, is_superuser=True, is_active=True
+        ).count() == 1
+        results = []
+        for item in rows:
+            result = role_change_request_data(item)
+            result["self_approval_allowed"] = single_super_admin and item.requested_by_id == request.user.pk
+            results.append(result)
+        return Response({"results": results})
 
 
 class AdminRoleChangeDecisionView(APIView):
@@ -437,13 +750,8 @@ class AdminRoleChangeDecisionView(APIView):
     def post(self, request, pk):
         decision = str(request.data.get("decision", "")).strip()
         reason = str(request.data.get("reason", "")).strip()
-        otp = str(request.data.get("otp", "")).strip()
         if decision not in {"approve", "reject"} or len(reason) < 8:
             return Response({"detail": "Choose approve or reject and enter a reason of at least 8 characters."}, status=status.HTTP_400_BAD_REQUEST)
-        if not verify_code(request.user.username, otp):
-            audit(request, "iam.role_change_decision_rejected", "role_change_request", pk,
-                  "Step-up MFA was not verified.", {"decision": decision})
-            return Response({"detail": "Enter the current six-digit Super Admin MFA code."}, status=status.HTTP_403_FORBIDDEN)
         User = get_user_model()
         with transaction.atomic():
             try:
@@ -452,7 +760,11 @@ class AdminRoleChangeDecisionView(APIView):
                 return Response(status=status.HTTP_404_NOT_FOUND)
             if item.status != AdminRoleChangeRequest.Status.PENDING:
                 return Response({"detail": "This role change request has already been decided."}, status=status.HTTP_409_CONFLICT)
-            if item.requested_by_id == request.user.pk:
+            active_super_admin_ids = list(User.objects.select_for_update().filter(
+                is_staff=True, is_superuser=True, is_active=True
+            ).order_by("pk").values_list("pk", flat=True))
+            self_approval = item.requested_by_id == request.user.pk and active_super_admin_ids == [request.user.pk]
+            if item.requested_by_id == request.user.pk and not self_approval:
                 return Response({"detail": "A different Super Admin must decide this request."}, status=status.HTTP_403_FORBIDDEN)
             target = User.objects.select_for_update().get(pk=item.target_id)
             if admin_role_for(target) != item.previous_role:
@@ -479,7 +791,8 @@ class AdminRoleChangeDecisionView(APIView):
             item.save(update_fields=["status", "approved_by", "decided_at"])
             audit(request, f"iam.role_change_{item.status}", "user", target.pk, reason,
                   {"request_id": item.pk, "previous_role": item.previous_role,
-                   "requested_role": item.requested_role, "session_invalidated": decision == "approve"})
+                   "requested_role": item.requested_role, "session_invalidated": decision == "approve",
+                   "single_admin_approval": self_approval})
         return Response(role_change_request_data(item))
 
 
@@ -508,15 +821,11 @@ class AdminRolePermissionsView(APIView):
     def patch(self, request):
         role = str(request.data.get("role", "")).strip()
         reason = str(request.data.get("reason", "")).strip()
-        otp = str(request.data.get("otp", "")).strip()
         changes = request.data.get("changes")
         if role not in ROLE_GROUPS or role == "super_admin":
             return Response({"detail": "Choose a configurable administrative role."}, status=status.HTTP_400_BAD_REQUEST)
         if len(reason) < 8 or not isinstance(changes, list) or not changes:
             return Response({"detail": "Provide a reason and at least one permission change."}, status=status.HTTP_400_BAD_REQUEST)
-        if not verify_code(request.user.username, otp):
-            audit(request, "iam.permission_change_rejected", "role", role, "Step-up MFA was not verified.")
-            return Response({"detail": "Enter the current six-digit Super Admin MFA code."}, status=status.HTTP_403_FORBIDDEN)
         updates = []
         for row in changes:
             if not isinstance(row, dict):
@@ -538,12 +847,12 @@ class AdminRolePermissionsView(APIView):
                 invalidate_admin_sessions(user)
             audit(request, "iam.permissions_changed", "role", role, reason,
                   {"changes": [{"resource": resource, "action": action, "granted": granted} for resource, action, granted in updates],
-                   "invalidated_sessions": len(target_ids), "step_up_mfa": True})
+                   "invalidated_sessions": len(target_ids)})
         return Response({**permission_matrix(role), "invalidated_sessions": len(target_ids)})
 
 
 class AdminOrganizationSerializer(serializers.ModelSerializer):
-    owner = serializers.CharField(source="created_by.display_name", read_only=True)
+    owner = serializers.CharField(source="created_by.display_name", read_only=True, allow_null=True)
     class Meta:
         model = Organization
         fields = ["id", "name", "slug", "country_code", "owner", "is_verified", "created_at"]
@@ -558,6 +867,13 @@ class AdminOrganizationListView(generics.ListAPIView):
     search_fields = ["name", "slug", "country_code"]
     ordering_fields = ["created_at", "name"]
     queryset = Organization.objects.select_related("created_by").order_by("-created_at")
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        verified = self.request.query_params.get("verified")
+        if verified in {"true", "false"}:
+            queryset = queryset.filter(is_verified=verified == "true")
+        return queryset
 
 
 class AdminOrganizationActionView(APIView):

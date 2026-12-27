@@ -9,7 +9,8 @@ class Application(models.Model):
         DECLINED = "declined", "Declined"
         WITHDRAWN = "withdrawn", "Withdrawn"
     listing = models.ForeignKey(WorkListing, on_delete=models.PROTECT, related_name="applications")
-    worker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="work_applications")
+    worker = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="work_applications")
     proposal = models.TextField(blank=True)
     payout_phone = models.CharField(max_length=20, blank=True, default="")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
@@ -32,15 +33,18 @@ class Assignment(models.Model):
         FAILED = "failed", "Payment failed; reconciliation needed"
         PAID = "paid", "Payment recorded"
     listing = models.ForeignKey(WorkListing, on_delete=models.PROTECT, related_name="assignments")
-    worker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="assignments")
-    assigned_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="made_assignments")
+    worker = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="assignments")
+    assigned_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="made_assignments")
     application = models.OneToOneField(Application, null=True, blank=True, on_delete=models.PROTECT, related_name="assignment")
     payout_phone = models.CharField(max_length=20, blank=True, default="")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.ACTIVE)
     payment_status = models.CharField(max_length=12, choices=PaymentStatus.choices, default=PaymentStatus.NOT_DUE)
     payment_reference = models.CharField(max_length=160, blank=True)
     payment_updated_at = models.DateTimeField(null=True, blank=True)
-    payment_updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="recorded_work_payments")
+    payment_updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                           related_name="recorded_work_payments")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     class Meta:
@@ -49,7 +53,8 @@ class Assignment(models.Model):
 
 class Submission(models.Model):
     assignment = models.ForeignKey(Assignment, on_delete=models.PROTECT, related_name="submissions")
-    worker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="submissions")
+    worker = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="submissions")
     message = models.TextField()
     deliverable_url = models.URLField(blank=True)
     revision_number = models.PositiveIntegerField(default=1)
@@ -60,7 +65,7 @@ class Submission(models.Model):
 
 class AssignmentEvent(models.Model):
     assignment = models.ForeignKey(Assignment, on_delete=models.PROTECT, related_name="events")
-    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
     from_status = models.CharField(max_length=12, blank=True)
     to_status = models.CharField(max_length=12)
     note = models.TextField(blank=True)

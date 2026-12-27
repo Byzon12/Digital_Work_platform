@@ -3,7 +3,7 @@
 ## Identity and access
 
 - Use secure password hashing and short-lived access tokens with refresh-token rotation and revocation.
-- Support MFA for privileged accounts and provide account recovery controls.
+- Administrator MFA is temporarily disabled; administrator sign-in uses the account password. Worker and employer authentication flows remain independent.
 - Enforce role-based and object-level authorization on the server for every read and write.
 - Apply rate limits and abuse controls to authentication, listings, messaging, and payment endpoints.
 

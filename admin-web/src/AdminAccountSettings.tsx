@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, LockKeyhole, ShieldCheck, UserRound } from 'lucide-react';
+import { Bell, CheckCircle2, LockKeyhole, UserRound } from 'lucide-react';
 import { handleAdminUnauthorized } from './adminSession';
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
@@ -18,7 +18,7 @@ async function accountRequest<T>(path: string, token: string, init: RequestInit 
   return body as T;
 }
 
-export default function AdminAccountSettings({ token, role, onLogout }: { token: string; role: string; onLogout: () => void }) {
+export default function AdminAccountSettings({ token, onLogout }: { token: string; onLogout: () => void }) {
   const [account, setAccount] = useState<Account | null>(null);
   const [preferences, setPreferences] = useState<Preferences>(defaults);
   const [notice, setNotice] = useState('');
@@ -27,7 +27,6 @@ export default function AdminAccountSettings({ token, role, onLogout }: { token:
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [otp, setOtp] = useState('');
   useEffect(() => {
     let active = true;
     accountRequest<Account>('/me/', token).then(value => {
@@ -51,7 +50,7 @@ export default function AdminAccountSettings({ token, role, onLogout }: { token:
   }
   async function changePassword(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy('password'); setNotice(''); setError('');
-    try { await accountRequest('/account/password/', token, { method: 'POST', body: JSON.stringify({ current_password: currentPassword, new_password: newPassword, confirm_password: confirmPassword, otp }) }); onLogout(); }
+    try { await accountRequest('/account/password/', token, { method: 'POST', body: JSON.stringify({ current_password: currentPassword, new_password: newPassword, confirm_password: confirmPassword }) }); onLogout(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Password could not be changed.'); }
     finally { setBusy(''); }
   }
@@ -62,7 +61,7 @@ export default function AdminAccountSettings({ token, role, onLogout }: { token:
     {!account ? <div className="loading-card">Loading account settings…</div> : <>
       <form className="admin-settings-card" onSubmit={saveProfile}><header><UserRound size={17}/><div><h2>Personal information</h2><p>Profile details for this administrator account.</p></div></header><div className="admin-settings-grid"><label>Display name<input required maxLength={160} value={account.display_name} onChange={event => change('display_name', event.target.value)}/></label><label>Email address<input required type="email" value={account.email} onChange={event => change('email', event.target.value)}/></label><label>First name<input value={account.first_name} onChange={event => change('first_name', event.target.value)}/></label><label>Last name<input value={account.last_name} onChange={event => change('last_name', event.target.value)}/></label><label>Phone number<input type="tel" value={account.phone_number} onChange={event => change('phone_number', event.target.value)} placeholder="+254 7…"/></label><label>Username<input value={account.username} readOnly/></label></div><button className="primary-button" disabled={busy === 'profile'}>{busy === 'profile' ? 'Saving…' : 'Save profile'}</button></form>
       <form className="admin-settings-card" onSubmit={savePreferences}><header><Bell size={17}/><div><h2>Workspace preferences</h2><p>Preferences are stored with your account. Notification delivery requires configured channels.</p></div></header><div className="admin-settings-grid"><label>Appearance<select value={preferences.theme} onChange={event => setPreferences(value => ({ ...value, theme: event.target.value as Preferences['theme'] }))}><option value="system">Use device setting</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label>Language<select value={preferences.language} onChange={event => setPreferences(value => ({ ...value, language: event.target.value as Preferences['language'] }))}><option value="en">English</option><option value="sw">Kiswahili</option></select></label><label>Time zone<select value={preferences.timezone} onChange={event => setPreferences(value => ({ ...value, timezone: event.target.value as Preferences['timezone'] }))}><option value="Africa/Nairobi">East Africa Time</option><option value="UTC">UTC</option></select></label></div>{([["applications", "Application updates"], ["assignments", "Work and review updates"], ["messages", "Messages"], ["payments", "Payment updates"], ["product_updates", "Product news"]] as const).map(([key, label]) => <label className="admin-settings-toggle" key={key}><span>{label}</span><input type="checkbox" checked={preferences.notifications[key]} onChange={() => toggle(key)}/></label>)}<button className="primary-button" disabled={busy === 'preferences'}>{busy === 'preferences' ? 'Saving…' : 'Save preferences'}</button></form>
-      <form className="admin-settings-card" onSubmit={changePassword}><header><LockKeyhole size={17}/><div><h2>Password and administrator security</h2><p>Changing your password revokes active refresh tokens and signs you out. Enter your current MFA code to confirm.</p></div></header><div className="admin-settings-grid"><label>Current password<input required type="password" autoComplete="current-password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)}/></label><label>New password<input required minLength={10} type="password" autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)}/></label><label>Confirm new password<input required minLength={10} type="password" autoComplete="new-password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)}/></label><label>Authenticator code<input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}/></label></div><p className="admin-mfa-enforced"><ShieldCheck size={16}/> Multi-factor authentication remains required for your {role.replaceAll('_', ' ')} account.</p><button className="primary-button" disabled={busy === 'password'}>{busy === 'password' ? 'Updating…' : 'Change password'}</button></form>
+      <form className="admin-settings-card" onSubmit={changePassword}><header><LockKeyhole size={17}/><div><h2>Password and administrator security</h2><p>Changing your password revokes active refresh tokens and signs you out.</p></div></header><div className="admin-settings-grid"><label>Current password<input required type="password" autoComplete="current-password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)}/></label><label>New password<input required minLength={10} type="password" autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)}/></label><label>Confirm new password<input required minLength={10} type="password" autoComplete="new-password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)}/></label></div><button className="primary-button" disabled={busy === 'password'}>{busy === 'password' ? 'Updating…' : 'Change password'}</button></form>
     </>}
   </div>;
 }

@@ -133,16 +133,16 @@ function Security({ data }: { data: Operations }) {
   if (!security) return null;
   const events = security.recent_authentication ?? [];
   return <>
-    <section className="operations-stat-grid security-stats"><Stat icon={ShieldAlert} label="Failed sign-ins" value={String(security.failed_admin_signins_24h)} detail="Admin portal · 24 hours" tone={security.failed_admin_signins_24h ? 'warning' : 'green'}/><Stat icon={ShieldCheck} label="Successful MFA sign-ins" value={String(security.successful_admin_signins_24h)} detail="Admin portal · 24 hours" tone="blue"/><Stat icon={AlertTriangle} label="Threat feed" value="Not connected" detail="No fabricated alert counts" tone="muted"/></section>
-    <section className="operations-card"><CardHeading icon={ShieldAlert} title="Administrator authentication events" subtitle="Account hints are masked; passwords, MFA codes and full IP addresses are never stored here"/><EventTable events={events}/>{!events.length && <p className="operations-empty">No administrator authentication events in the last 24 hours.</p>}</section>
-    <section className="operations-card"><CardHeading icon={LockKeyhole} title="Detection coverage" subtitle="Signals currently available to this portal"/><Capability name="Admin password and MFA outcomes" status="connected"/><Capability name="Worker and employer sign-in outcomes" status="not_configured"/><Capability name="API gateway and firewall alerts" status={security.firewall_events}/><Capability name="Unusual database query detection" status="not_configured"/><p className="operations-card-note warning-note">Automated signals are investigative leads. Do not suspend an account based only on approximate location or an automated alert.</p></section>
+    <section className="operations-stat-grid security-stats"><Stat icon={ShieldAlert} label="Failed sign-ins" value={String(security.failed_admin_signins_24h)} detail="Admin portal · 24 hours" tone={security.failed_admin_signins_24h ? 'warning' : 'green'}/><Stat icon={ShieldCheck} label="Successful sign-ins" value={String(security.successful_admin_signins_24h)} detail="Admin portal · 24 hours" tone="blue"/><Stat icon={AlertTriangle} label="Threat feed" value="Not connected" detail="No fabricated alert counts" tone="muted"/></section>
+    <section className="operations-card"><CardHeading icon={ShieldAlert} title="Administrator authentication events" subtitle="Account hints are masked; passwords and full IP addresses are never stored here"/><EventTable events={events}/>{!events.length && <p className="operations-empty">No administrator authentication events in the last 24 hours.</p>}</section>
+    <section className="operations-card"><CardHeading icon={LockKeyhole} title="Detection coverage" subtitle="Signals currently available to this portal"/><Capability name="Administrator password sign-in outcomes" status="connected"/><Capability name="Worker and employer sign-in outcomes" status="not_configured"/><Capability name="API gateway and firewall alerts" status={security.firewall_events}/><Capability name="Unusual database query detection" status="not_configured"/><p className="operations-card-note warning-note">Automated signals are investigative leads. Do not suspend an account based only on approximate location or an automated alert.</p></section>
   </>;
 }
 function DatabasePanel({ data }: { data: Operations }) {
   if (!data.database || !data.cache) return null;
   return <>
     <section className="operations-card"><CardHeading icon={Database} title="Database inventory" subtitle="Live PostgreSQL and Redis checks"/><div className="database-table-wrap"><table className="operations-table"><thead><tr><th>Service</th><th>Health</th><th>Size / memory</th><th>Connections</th><th>Backup</th></tr></thead><tbody><tr><td><b>PostgreSQL primary</b><small>{data.database.version ?? 'Version not available'}</small></td><td><State value={data.database.status}/></td><td>{bytes(data.database.size_bytes)}</td><td>{data.database.active_connections ?? '—'} / {data.database.max_connections ?? '—'}</td><td><State value="not configured"/></td></tr><tr><td><b>Redis cache</b><small>Configured cache service</small></td><td><State value={data.cache.status}/></td><td>{bytes(data.cache.memory_bytes)}</td><td>{data.cache.connected_clients ?? '—'}</td><td><State value={data.cache.persistence}/></td></tr></tbody></table></div></section>
-    <section className="operations-card"><CardHeading icon={LockKeyhole} title="Database guardrails" subtitle="Production-safe controls"/><Capability name="Query and schema browsing" status="not_configured"/><Capability name="Database write operations from this portal" status="disabled"/><Capability name="Migration execution history" status="not_configured"/><Capability name="Backup integrity verification" status={data.capabilities.backup_provider ?? 'not_configured'}/><p className="operations-card-note warning-note">Production is read-only here. Restore, export and destructive operations need step-up MFA, a reviewed change record, approval and tested rollback procedures.</p></section>
+    <section className="operations-card"><CardHeading icon={LockKeyhole} title="Database guardrails" subtitle="Production-safe controls"/><Capability name="Query and schema browsing" status="not_configured"/><Capability name="Database write operations from this portal" status="disabled"/><Capability name="Migration execution history" status="not_configured"/><Capability name="Backup integrity verification" status={data.capabilities.backup_provider ?? 'not_configured'}/><p className="operations-card-note warning-note">Production is read-only here. Restore, export and destructive operations need a reviewed change record, approval and tested rollback procedures.</p></section>
   </>;
 }
 
@@ -152,7 +152,7 @@ function AccessAudit({ data }: { data: Operations }) {
     {data.access && <section className="operations-stat-grid"><Stat icon={UsersRound} label="Active staff accounts" value={String(data.access.active_staff)} detail="Can enter admin portal" tone="blue"/><Stat icon={ShieldCheck} label="Active Super Admins" value={String(data.access.active_super_admins)} detail="System operations access" tone={data.access.active_super_admins > 1 ? 'green' : 'warning'}/></section>}
     {data.audit_integrity && <section className="operations-card"><CardHeading icon={ShieldCheck} title="Audit chain integrity" subtitle="Each administrative event includes a digest linked to the previous event"/><div className="operations-audit-integrity"><State value={data.audit_integrity.valid ? 'verified' : 'tampered'}/><span>{data.audit_integrity.checked_events} events checked{data.audit_integrity.invalid_event_id == null ? '' : ' · invalid link ' + data.audit_integrity.invalid_event_id}</span></div></section>}
     <section className="operations-card"><CardHeading icon={Clock3} title="Privileged audit trail" subtitle="Append-only, hash-chained administrative actions"/><div className="database-table-wrap"><table className="operations-table"><thead><tr><th>UTC time</th><th>Administrator</th><th>Event</th><th>Target</th><th>Reason</th><th>Event digest</th></tr></thead><tbody>{events.map(event => <tr key={event.id}><td>{timestamp(event.created_at)}</td><td>{event.actor_name || 'Admin account'}</td><td><b>{event.action}</b></td><td>{event.target_type}{event.target_id ? ' #' + event.target_id : ''}</td><td>{event.reason || '—'}</td><td><code>{event.event_hash}</code></td></tr>)}</tbody></table></div>{!events.length && <p className="operations-empty">No administrative actions have been recorded.</p>}</section>
-    <section className="operations-card"><CardHeading icon={LockKeyhole} title="Access safeguards" subtitle="Current boundaries and missing controls"/><Capability name="Server-side permission checks" status="connected"/><Capability name="MFA on Super Admin sign-in" status="connected"/><Capability name="Secondary approval for privileged role changes" status="connected"/><Capability name="Immediate administrator session revocation" status="connected"/><p className="operations-card-note">The application enforces append-only audit records and verifies a hash chain. Database-owner access remains outside this application boundary.</p></section>
+    <section className="operations-card"><CardHeading icon={LockKeyhole} title="Access safeguards" subtitle="Current boundaries and missing controls"/><Capability name="Server-side permission checks" status="connected"/><Capability name="Administrator MFA" status="disabled"/><Capability name="Secondary approval for privileged role changes" status="connected"/><Capability name="Immediate administrator session revocation" status="connected"/><p className="operations-card-note">The application enforces append-only audit records and verifies a hash chain. Database-owner access remains outside this application boundary.</p></section>
   </>;
 }
 function BackupConfig({ data }: { data: Operations }) {
@@ -187,7 +187,7 @@ type IamAccount = { id: number; display_name: string; email: string; account_typ
 const roleLabels: Record<IamRole, string> = { worker: 'Worker', employer: 'Employer', support_admin: 'Support Admin', finance_admin: 'Finance Admin', security_admin: 'Security Admin', system_admin: 'System Administrator', super_admin: 'Super Admin' };
 
 type PermissionMatrix = { role: string; actions: string[]; resources: { key: string; label: string; permissions: Record<string, boolean> }[] };
-type RoleChange = { id: number; target_name: string; target_email: string; requested_by_id: number; requested_by_name: string; previous_role: string; requested_role: IamRole; reason: string; created_at: string };
+type RoleChange = { id: number; target_name: string; target_email: string; requested_by_id: number; requested_by_name: string; previous_role: string; requested_role: IamRole; reason: string; created_at: string; self_approval_allowed: boolean };
 
 export function RoleManagementPage({ token, currentAdminId }: { token: string; currentAdminId: number }) {
   const [accounts, setAccounts] = useState<IamAccount[]>([]);
@@ -195,7 +195,6 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
   const [drafts, setDrafts] = useState<Record<number, IamRole | 'unassigned_admin'>>({});
   const [selected, setSelected] = useState<IamAccount | null>(null);
   const [reason, setReason] = useState('');
-  const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -204,11 +203,9 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
   const [matrix, setMatrix] = useState<PermissionMatrix | null>(null);
   const [permissionDraft, setPermissionDraft] = useState<Record<string, boolean>>({});
   const [permissionReason, setPermissionReason] = useState('');
-  const [permissionOtp, setPermissionOtp] = useState('');
   const [pending, setPending] = useState<RoleChange[]>([]);
   const [decisionTarget, setDecisionTarget] = useState<{ request: RoleChange; decision: 'approve' | 'reject' } | null>(null);
   const [decisionReason, setDecisionReason] = useState('');
-  const [decisionOtp, setDecisionOtp] = useState('');
   const [decisionBusy, setDecisionBusy] = useState(false);
 
   const loadAccounts = useCallback(async () => {
@@ -252,7 +249,7 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
   function beginChange(account: IamAccount) {
     const role = drafts[account.id] ?? account.role;
     if (role === account.role) return;
-    setSelected(account); setReason(''); setOtp(''); setError(''); setNotice('');
+    setSelected(account); setReason(''); setError(''); setNotice('');
   }
 
   async function saveRole(event: React.FormEvent) {
@@ -264,7 +261,7 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
     try {
       const response = await fetch(API + '/admin/iam/accounts/' + selected.id + '/role/', {
         method: 'PATCH', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role, reason, otp }),
+        body: JSON.stringify({ role, reason }),
       });
       handleAdminUnauthorized(response);
       const body = await response.json().catch(() => ({}));
@@ -293,7 +290,7 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
     try {
       const response = await fetch(API + '/admin/iam/permissions/', {
         method: 'PATCH', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: selectedRole, changes, reason: permissionReason, otp: permissionOtp }),
+        body: JSON.stringify({ role: selectedRole, changes, reason: permissionReason }),
       });
       handleAdminUnauthorized(response);
       const body = await response.json().catch(() => ({}));
@@ -301,7 +298,7 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
       const next = body as PermissionMatrix;
       setMatrix(next);
       setPermissionDraft(Object.fromEntries(next.resources.flatMap(resource => next.actions.map(action => [resource.key + '.' + action, resource.permissions[action] ?? false]))));
-      setPermissionReason(''); setPermissionOtp('');
+      setPermissionReason('');
       setNotice('Saved ' + changes.length + ' permission change(s). ' + (body.invalidated_sessions ?? 0) + ' affected administrator session(s) were revoked.');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Permissions could not be saved.'); }
     finally { setSaving(false); }
@@ -314,13 +311,13 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
     try {
       const response = await fetch(API + '/admin/iam/role-changes/' + decisionTarget.request.id + '/decision/', {
         method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision: decisionTarget.decision, reason: decisionReason, otp: decisionOtp }),
+        body: JSON.stringify({ decision: decisionTarget.decision, reason: decisionReason }),
       });
       handleAdminUnauthorized(response);
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.detail ?? 'The role change could not be decided.');
       setNotice('Role change ' + body.status + '.');
-      setDecisionTarget(null); setDecisionReason(''); setDecisionOtp('');
+      setDecisionTarget(null); setDecisionReason('');
       await Promise.all([loadAccounts(), loadGovernance()]);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'The role change could not be decided.'); }
     finally { setDecisionBusy(false); }
@@ -332,12 +329,12 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
 
   return <div className="page-content iam-page">
     <PageHeading eyebrow="SUPER ADMIN · IDENTITY & ACCESS" title="Role management" description="Assign administrative roles, tune per-action grants, and review sensitive changes in one place."/>
-    <div className="iam-guardrail"><LockKeyhole size={17}/><span>Every role and permission change requires Super Admin MFA and a reason. Changes to Finance, Security, System Administrator and Super Admin access require approval by a different Super Admin. Approved changes revoke the target administrator’s active sessions.</span></div>
+    <div className="iam-guardrail"><LockKeyhole size={17}/><span>Role and permission changes require a recorded reason. Sensitive role changes enter an approval step; when several Super Admins are active, another administrator must approve. If this is the only active Super Admin, a separate approval step is available. Approved changes revoke the target administrator’s active sessions.</span></div>
     {notice && <div className="table-notice"><ShieldCheck size={15}/>{notice}</div>}
     {error && <div className="global-error"><AlertTriangle size={16}/>{error}</div>}
-    <IamPanel title="Pending sensitive role changes" subtitle="A different Super Admin must provide MFA before the requested role is applied.">
-      {!pending.length ? <p className="iam-no-pending">There are no role changes waiting for approval.</p> : <div className="iam-pending-list">{pending.map(item => <article className="iam-pending-card" key={item.id}><div><b>{item.target_name}</b><small>{item.target_email}</small><p>{roleLabels[item.previous_role as IamRole] ?? item.previous_role} → {roleLabels[item.requested_role]} · requested by {item.requested_by_name}</p><small>{item.reason}</small></div><div className="iam-pending-actions"><button className="action-link" disabled={item.requested_by_id === currentAdminId} title={item.requested_by_id === currentAdminId ? 'A different Super Admin must decide this request.' : undefined} onClick={() => { setDecisionTarget({ request: item, decision: 'approve' }); setDecisionReason(''); setDecisionOtp(''); }}>Approve</button><button className="action-link danger" disabled={item.requested_by_id === currentAdminId} onClick={() => { setDecisionTarget({ request: item, decision: 'reject' }); setDecisionReason(''); setDecisionOtp(''); }}>Reject</button></div></article>)}</div>}
-      {decisionTarget && <form className="iam-confirm iam-decision-form" onSubmit={decideRoleChange}><div className="iam-confirm-heading"><b>{decisionTarget.decision === 'approve' ? 'Approve' : 'Reject'} sensitive role change</b><small>{decisionTarget.request.target_name} → {roleLabels[decisionTarget.request.requested_role]}</small></div><label>Decision reason<textarea required minLength={8} value={decisionReason} onChange={event => setDecisionReason(event.target.value)} placeholder="Record the approval or rejection reason."/></label><label>Your Super Admin MFA code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={decisionOtp} onChange={event => setDecisionOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}/></label><button type="button" className="iam-close" onClick={() => setDecisionTarget(null)}>Cancel</button><button className="primary-button" disabled={decisionBusy || decisionReason.trim().length < 8 || decisionOtp.length !== 6}>{decisionBusy ? 'Saving…' : 'Confirm decision'}</button></form>}
+    <IamPanel title="Pending sensitive role changes" subtitle="Sensitive access remains pending until the approval step is completed.">
+      {!pending.length ? <p className="iam-no-pending">There are no role changes waiting for approval.</p> : <div className="iam-pending-list">{pending.map(item => { const ownApprovalBlocked = item.requested_by_id === currentAdminId && !item.self_approval_allowed; return <article className="iam-pending-card" key={item.id}><div><b>{item.target_name}</b><small>{item.target_email}</small><p>{roleLabels[item.previous_role as IamRole] ?? item.previous_role} → {roleLabels[item.requested_role]} · requested by {item.requested_by_name}</p><small>{item.reason}</small></div><div className="iam-pending-actions"><button className="action-link" disabled={ownApprovalBlocked} title={ownApprovalBlocked ? 'Another active Super Admin must decide this request.' : undefined} onClick={() => { setDecisionTarget({ request: item, decision: 'approve' }); setDecisionReason(''); }}>Approve</button><button className="action-link danger" disabled={ownApprovalBlocked} title={ownApprovalBlocked ? 'Another active Super Admin must decide this request.' : undefined} onClick={() => { setDecisionTarget({ request: item, decision: 'reject' }); setDecisionReason(''); }}>Reject</button></div></article>; })}</div>}
+      {decisionTarget && <form className="iam-confirm iam-decision-form" onSubmit={decideRoleChange}><div className="iam-confirm-heading"><b>{decisionTarget.decision === 'approve' ? 'Approve' : 'Reject'} sensitive role change</b><small>{decisionTarget.request.target_name} → {roleLabels[decisionTarget.request.requested_role]}</small></div><label>Decision reason<textarea required minLength={8} value={decisionReason} onChange={event => setDecisionReason(event.target.value)} placeholder="Record the approval or rejection reason."/></label><button type="button" className="iam-close" onClick={() => setDecisionTarget(null)}>Cancel</button><button className="primary-button" disabled={decisionBusy || decisionReason.trim().length < 8}>{decisionBusy ? 'Saving…' : 'Confirm decision'}</button></form>}
     </IamPanel>
     <IamPanel title="Accounts & roles" subtitle="Roles are attached to existing worker or employer identities; account type remains unchanged.">
       <IamSearch search={search} setSearch={setSearch} placeholder="Search account name or email"/>
@@ -349,11 +346,11 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
           return <tr key={account.id}><td><b>{account.display_name}</b><small className="cell-sub">{account.email || ('Account #' + account.id)}</small></td><td>{account.account_type === 'worker' ? 'Worker' : 'Employer'}</td><td><span className="iam-current-role">{account.role === 'unassigned_admin' ? 'Unassigned Admin' : roleLabels[account.role]}</span></td><td><select className="iam-role-select" aria-label={'Role for ' + account.display_name} value={draft} onChange={event => setDrafts(current => ({ ...current, [account.id]: event.target.value as IamRole }))}>{account.role === 'unassigned_admin' && <option value="unassigned_admin">Unassigned Admin</option>}{options.map(option => <option key={option} value={option}>{roleLabels[option]}</option>)}</select></td><td><State value={account.is_active ? 'active' : 'suspended'}/></td><td><button className="action-link" disabled={self || draft === account.role || saving} title={self ? 'Use another Super Admin to change your own role.' : undefined} onClick={() => beginChange(account)}>{self ? 'Your account' : 'Review change'}</button></td></tr>;
         })}
       </IamTable>
-      {selected && <form className="iam-confirm" onSubmit={saveRole}><div className="iam-confirm-heading"><div><b>Confirm role change</b><small>{selected.display_name}: {selected.role === 'unassigned_admin' ? 'Unassigned Admin' : roleLabels[selected.role]} → {roleLabels[drafts[selected.id] as IamRole]}</small></div><button type="button" className="iam-close" onClick={() => setSelected(null)}>Cancel</button></div><label>Reason for the change<textarea required minLength={8} value={reason} onChange={event => setReason(event.target.value)} placeholder="Explain the access change and business need."/></label><label>Current Super Admin MFA code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}/></label><p>Promoted administrators need MFA provisioned before they can sign in to the Admin Portal.</p><button className="primary-button" type="submit" disabled={saving || reason.trim().length < 8 || otp.length !== 6}>{saving ? 'Applying…' : 'Submit role change'}</button></form>}
+      {selected && <form className="iam-confirm" onSubmit={saveRole}><div className="iam-confirm-heading"><div><b>Confirm role change</b><small>{selected.display_name}: {selected.role === 'unassigned_admin' ? 'Unassigned Admin' : roleLabels[selected.role]} → {roleLabels[drafts[selected.id] as IamRole]}</small></div><button type="button" className="iam-close" onClick={() => setSelected(null)}>Cancel</button></div><label>Reason for the change<textarea required minLength={8} value={reason} onChange={event => setReason(event.target.value)} placeholder="Explain the access change and business need."/></label><p>Role changes are recorded and invalidate the target administrator’s active sessions.</p><button className="primary-button" type="submit" disabled={saving || reason.trim().length < 8}>{saving ? 'Applying…' : 'Submit role change'}</button></form>}
     </IamPanel>
     <IamPanel title="Granular permission configuration" subtitle="Select a role to review the effective backend grants. Super Admin retains full platform authority.">
       <label className="iam-role-picker">Administrative role<select className="iam-role-select" value={selectedRole} onChange={event => setSelectedRole(event.target.value)}>{(['support_admin', 'finance_admin', 'security_admin', 'system_admin', 'super_admin'] as const).map(role => <option key={role} value={role}>{roleLabels[role]}</option>)}</select></label>
-      {matrix && <form onSubmit={savePermissions}><div className="iam-permission-scroll"><table className="iam-permission-table"><thead><tr><th>Resource</th>{matrix.actions.map(action => <th key={action}>{action}</th>)}</tr></thead><tbody>{matrix.resources.map(resource => <tr key={resource.key}><th scope="row">{resource.label}</th>{matrix.actions.map(action => <td key={action}><input aria-label={roleLabels[matrix.role as IamRole] + ' ' + action + ' ' + resource.label} type="checkbox" checked={matrix.role === 'super_admin' || (permissionDraft[resource.key + '.' + action] ?? false)} disabled={matrix.role === 'super_admin' || saving} onChange={event => setPermissionDraft(current => ({ ...current, [resource.key + '.' + action]: event.target.checked }))}/></td>)}</tr>)}</tbody></table></div>{matrix.role !== 'super_admin' && <div className="iam-permission-save"><label>Reason for permission changes<textarea required minLength={8} value={permissionReason} onChange={event => setPermissionReason(event.target.value)} placeholder="Explain why the role needs this access."/></label><label>Current Super Admin MFA code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={permissionOtp} onChange={event => setPermissionOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}/></label><button className="primary-button" disabled={saving || !permissionChangesExist || permissionReason.trim().length < 8 || permissionOtp.length !== 6}>{saving ? 'Saving…' : 'Save permission changes'}</button></div>}</form>}
+      {matrix && <form onSubmit={savePermissions}><div className="iam-permission-scroll"><table className="iam-permission-table"><thead><tr><th>Resource</th>{matrix.actions.map(action => <th key={action}>{action}</th>)}</tr></thead><tbody>{matrix.resources.map(resource => <tr key={resource.key}><th scope="row">{resource.label}</th>{matrix.actions.map(action => <td key={action}><input aria-label={roleLabels[matrix.role as IamRole] + ' ' + action + ' ' + resource.label} type="checkbox" checked={matrix.role === 'super_admin' || (permissionDraft[resource.key + '.' + action] ?? false)} disabled={matrix.role === 'super_admin' || saving} onChange={event => setPermissionDraft(current => ({ ...current, [resource.key + '.' + action]: event.target.checked }))}/></td>)}</tr>)}</tbody></table></div>{matrix.role !== 'super_admin' && <div className="iam-permission-save"><label>Reason for permission changes<textarea required minLength={8} value={permissionReason} onChange={event => setPermissionReason(event.target.value)} placeholder="Explain why the role needs this access."/></label><button className="primary-button" disabled={saving || !permissionChangesExist || permissionReason.trim().length < 8}>{saving ? 'Saving…' : 'Save permission changes'}</button></div>}</form>}
     </IamPanel>
     <IamPanel title="Role boundaries" subtitle="The same dashboard shell adapts its available modules and data to these grants.">
       <div className="iam-boundaries"><div><b>Support Admin</b><span>Worker and employer account support, organizations, listings and submitted work.</span></div><div><b>Finance Admin</b><span>Transaction, payout, revenue and reconciliation data.</span></div><div><b>Security Admin</b><span>Security operations, authentication history and audit review.</span></div><div><b>System Administrator</b><span>Infrastructure, health, database and backup visibility.</span></div><div><b>Super Admin</b><span>Full platform access, role assignment and permission configuration.</span></div></div>
