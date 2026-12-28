@@ -13,11 +13,15 @@ from rest_framework import permissions, status
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from apps.accounts.notifications import notify_organization_managers
 
 from apps.accounts.permissions import IsEmployerAccount, IsWorkerAccount
+from apps.marketplace.models import WorkListing
+from apps.finance.models import ListingEscrow
 from apps.organizations.models import Membership
-from .models import Assignment, AssignmentEvent, TaskingActivityEvent, TaskingAttachment, TaskingWorkspace
+from .models import Assignment, AssignmentEvent, ReturnedWorkCase, ReturnedWorkEvent, TaskingActivityEvent, TaskingAttachment, TaskingWorkspace
 from .serializers import AssignmentSerializer, SubmissionSerializer, TaskingActivityEventSerializer, TaskingAttachmentSerializer
+from .terms import snapshot_listing_terms
 
 MAX_HEARTBEAT_GAP_SECONDS = 30
 SESSION_STALE_SECONDS = 45
@@ -106,6 +110,48 @@ def can_manage_assignment(user, assignment):
     ).exists()
 
 
+def reopen_listing_if_worker_slot_available(assignment):
+    listing = WorkListing.objects.select_for_update().get(pk=assignment.listing_id)
+    if listing.status != WorkListing.Status.CLOSED or listing.close_reason != WorkListing.CloseReason.HEADCOUNT:
+        return False
+    active_assignments = Assignment.objects.filter(listing=listing).exclude(
+        status__in=[Assignment.Status.RETURNED, Assignment.Status.CANCELLED, Assignment.Status.REJECTED]
+    ).count()
+    capacity_available = listing.max_applicants is None or listing.applications.count() < listing.max_applicants
+    if active_assignments >= listing.required_workers or not capacity_available:
+        return False
+    try:
+        funded = listing.escrow.status == ListingEscrow.Status.HELD
+    except ListingEscrow.DoesNotExist:
+        funded = False
+    if not funded:
+        return False
+    listing.status = WorkListing.Status.OPEN
+    listing.close_reason = ""
+    listing.save(update_fields=["status", "close_reason", "updated_at"])
+    return True
+
+
+def record_return_case(assignment, actor, reason):
+    case, created = ReturnedWorkCase.objects.get_or_create(
+        assignment=assignment,
+        defaults={"reason": reason, "status": ReturnedWorkCase.Status.UNRESOLVED},
+    )
+    if not created:
+        case.reason = reason
+        case.status = ReturnedWorkCase.Status.UNRESOLVED
+        case.save(update_fields=["reason", "status", "updated_at"])
+    event = ReturnedWorkEvent.objects.create(case=case, actor=actor, action="returned", message=reason)
+    notify_organization_managers(
+        assignment.listing.organization,
+        category="assignments",
+        title="Worker returned an assignment",
+        message=f"{assignment.listing.title}: {reason}",
+        source_key=f"returned-work-event:{event.pk}",
+    )
+    return case
+
+
 class AssignmentTaskingView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsWorkerAccount]
 
@@ -113,20 +159,33 @@ class AssignmentTaskingView(APIView):
         assignment = worker_assignment(request, pk)
         state = tasking_state(assignment)
         latest_submission = assignment.submissions.select_related("worker").first()
+        terms = assignment.terms_snapshot or {}
         return Response({
             "assignment": AssignmentSerializer(assignment, context={"request": request}).data,
             "listing": {
                 "id": assignment.listing_id,
-                "title": assignment.listing.title,
-                "description": assignment.listing.description,
-                "requirements": assignment.listing.requirements,
-                "category": assignment.listing.category.name,
-                "category_slug": assignment.listing.category.slug,
-                "organization": assignment.listing.organization.name,
-                "compensation_minor": assignment.listing.compensation_minor,
+                "title": terms.get("title", assignment.listing.title),
+                "description": terms.get("description", assignment.listing.description),
+                "requirements": terms.get("requirements", assignment.listing.requirements),
+                "task_guidelines": terms.get("task_guidelines", assignment.listing.task_guidelines),
+                "category": terms.get("category", assignment.listing.category.name),
+                "category_slug": terms.get("category_slug", assignment.listing.category.slug),
+                "organization": terms.get("organization_name", assignment.listing.organization.name),
+                "compensation_minor": terms.get("funded_budget_minor", assignment.listing.compensation_minor),
                 "currency": assignment.listing.currency,
-                "deadline": assignment.listing.deadline,
-                "work_mode": assignment.listing.work_mode,
+                "deadline": terms.get("deadline", assignment.listing.deadline),
+                "work_mode": terms.get("work_mode", assignment.listing.work_mode),
+                "payment_model": terms.get("payment_model", assignment.listing.payment_model),
+                "hourly_rate_minor": terms.get("hourly_rate_minor", assignment.listing.hourly_rate_minor),
+                "estimated_duration_hours": terms.get("estimated_duration_hours", str(assignment.listing.estimated_duration_hours or "")),
+                "max_payable_hours": terms.get("max_payable_hours", str(assignment.listing.max_payable_hours or "")),
+                "tracking_method": terms.get("tracking_method", assignment.listing.tracking_method),
+                "allow_copy": terms.get("allow_copy", assignment.listing.allow_copy),
+                "allow_paste": terms.get("allow_paste", assignment.listing.allow_paste),
+                "required_workers": terms.get("required_workers", assignment.listing.required_workers),
+                "device_requirements": terms.get("device_requirements", assignment.listing.device_requirements),
+                "worker_devices": terms.get("worker_devices", assignment.application.available_devices if assignment.application_id else []),
+                "terms_snapshot": terms,
             },
             "workspace": {
                 "consent_status": state.consent_status,
@@ -164,6 +223,17 @@ class TaskingConsentView(APIView):
             return Response({"detail": "Task consent has already been recorded."}, status=409)
         decision = request.data.get("decision")
         if decision == "accept":
+            if not assignment.terms_snapshot:
+                worker_devices = assignment.application.available_devices if assignment.application_id else []
+                assignment.terms_snapshot = snapshot_listing_terms(assignment.listing, worker_devices=worker_devices)
+                assignment.save(update_fields=["terms_snapshot", "updated_at"])
+            from apps.marketplace.device_requirements import device_eligibility
+            eligibility = device_eligibility(
+                assignment.terms_snapshot.get("device_requirements", {}),
+                assignment.terms_snapshot.get("worker_devices", []),
+            )
+            if not eligibility["eligible"]:
+                return Response({"detail": "This assignment's device requirements are not met. Contact the employer before starting work."}, status=403)
             state.consent_status = TaskingWorkspace.ConsentStatus.ACCEPTED
             state.consent_at = timezone.now()
             state.save(update_fields=["consent_status", "consent_at", "updated_at"])
@@ -186,6 +256,8 @@ class TaskingConsentView(APIView):
         release_tasking_lease(assignment.id, previous_session_id)
         assignment.status = Assignment.Status.RETURNED
         assignment.save(update_fields=["status", "updated_at"])
+        record_return_case(assignment, request.user, reason)
+        reopen_listing_if_worker_slot_available(assignment)
         AssignmentEvent.objects.create(assignment=assignment, actor=request.user, from_status=previous, to_status=assignment.status, note=f"Worker declined task consent: {reason}")
         activity(assignment, request.user, "consent_declined", {"reason": reason})
         return Response({"consent_status": state.consent_status, "assignment_status": assignment.status})
@@ -330,6 +402,8 @@ class TaskingReturnView(APIView):
         release_tasking_lease(assignment.id, previous_session_id)
         assignment.status = Assignment.Status.RETURNED
         assignment.save(update_fields=["status", "updated_at"])
+        record_return_case(assignment, request.user, reason)
+        reopen_listing_if_worker_slot_available(assignment)
         AssignmentEvent.objects.create(assignment=assignment, actor=request.user, from_status=previous, to_status=assignment.status, note=f"Worker returned assignment: {reason}")
         activity(assignment, request.user, "assignment_returned", {"reason": reason, "active_time_seconds": state.active_time_seconds})
         return Response({"status": assignment.status, "return_reason": reason, "active_time_seconds": state.active_time_seconds})

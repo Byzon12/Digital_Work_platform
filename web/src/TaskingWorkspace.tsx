@@ -7,7 +7,8 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 type Attachment = { id: number; file_name: string; content_type: string; size_bytes: number; created_at: string; download_url: string };
 type Assignment = { id: number; listing: number; worker: number; status: string; payment_mode: string | null; payout_phone: string; worker_amount_minor: number; payment_status: string; active_time_seconds: number; consent_status: string; return_reason: string };
-type Listing = { id: number; title: string; description: string; requirements: string; category: string; category_slug: string; organization: string; compensation_minor: number; currency: string; deadline: string | null; work_mode: string };
+type DeviceRequirements = { mandatory: string[]; alternatives: string[][]; optional: string[] };
+type Listing = { id: number; title: string; description: string; requirements: string; task_guidelines: string; category: string; category_slug: string; organization: string; compensation_minor: number; currency: string; deadline: string | null; work_mode: string; payment_model: 'hourly'|'fixed'; hourly_rate_minor: number|null; estimated_duration_hours: string|null; max_payable_hours: string|null; tracking_method: 'active_time'|'agreed_duration'; allow_copy: boolean; allow_paste: boolean; required_workers: number; device_requirements: DeviceRequirements; worker_devices: string[]; terms_snapshot: Record<string, unknown> };
 type TaskDraft = { response: string; annotation_label: string; annotation_notes: string; structured_data: string; attachment_ids: number[]; deliverable_url: string };
 type TaskingData = { assignment: Assignment; listing: Listing; workspace: { consent_status: string; consent_version: string; consent_at: string | null; draft: Partial<TaskDraft>; active_time_seconds: number; tracking_state: 'stopped' | 'paused' | 'running'; session_id: string | null; return_reason: string; returned_at: string | null; attachments: Attachment[] }; latest_submission: { id: number; message: string; files: Attachment[] } | null };
 
@@ -54,6 +55,12 @@ function formatDuration(seconds: number) {
 function money(minor: number, currency: string) {
   const digits = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
   return new Intl.NumberFormat('en-KE', { style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: digits }).format(minor / (10 ** digits));
+}
+
+const deviceNames: Record<string, string> = { desktop: 'Desktop computer', laptop: 'Laptop', android_phone: 'Android smartphone', iphone: 'iPhone', tablet: 'Tablet', webcam: 'Webcam', microphone: 'Microphone', headphones: 'Headphones', external_monitor: 'External monitor', stable_internet: 'Stable internet connection' };
+function deviceRequirementLines(requirements: DeviceRequirements | undefined) {
+  if (!requirements) return [];
+  return [...requirements.mandatory.map(id => `${deviceNames[id] ?? id} (mandatory)`), ...requirements.alternatives.map(group => `One of: ${group.map(id => deviceNames[id] ?? id).join(' or ')}`)];
 }
 
 function taskMode(slug: string): 'annotation' | 'transcription' | 'writing' | 'structured' | 'survey' | 'general' {
@@ -362,6 +369,17 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
   const hasConsent = data.workspace.consent_status === 'accepted';
   const isSubmitted = ['submitted', 'approved'].includes(data.assignment.status);
   const dateLabel = data.listing.deadline ? new Date(data.listing.deadline).toLocaleString() : 'No deadline set';
+  const estimatedGrossMinor = data.listing.payment_model === 'fixed'
+    ? Number(data.listing.terms_snapshot.fixed_budget_minor ?? data.listing.compensation_minor)
+    : Math.round(Number(data.listing.hourly_rate_minor ?? 0) * Number(data.listing.estimated_duration_hours ?? 0));
+  const estimatedWorkerShareMinor = Math.max(0, estimatedGrossMinor - Math.round((estimatedGrossMinor * 0.25) / 100) * 100);
+  const workerShareMinor = data.assignment.worker_amount_minor || estimatedWorkerShareMinor;
+  const blockCopy = (event: React.ClipboardEvent) => {
+    if (!data.listing.allow_copy) { event.preventDefault(); onNotice('The employer disabled copying task content for this assignment.'); }
+  };
+  const blockPaste = (event: React.ClipboardEvent) => {
+    if (!data.listing.allow_paste) { event.preventDefault(); onNotice('The employer disabled pasting into task response fields.'); }
+  };
 
   return <main className="tasking-page">
     <header className="tasking-topbar">
@@ -370,14 +388,15 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
       <div className="tasking-top-status"><span className={`tasking-state tasking-${data.assignment.status}`}>{data.assignment.status.replace('_', ' ')}</span><span className="tasking-time" data-clock-pulse={clockPulse}><Clock3 size={16}/><b>{formatDuration(liveSeconds)}</b><small>active working time</small></span></div>
     </header>
     <div className="tasking-shell">
-      <section className="tasking-heading"><div><span className="workspace-kicker">ASSIGNMENT #{data.assignment.id}</span><h1>{data.listing.title}</h1><p>{data.listing.organization} · {data.listing.category}</p></div><div className="tasking-heading-right"><span className="tasking-budget">Worker share <b>{money(data.assignment.worker_amount_minor, data.listing.currency)}</b></span>{hasConsent && isWritable && <button className="tasking-secondary" disabled={busy === 'pause'} onClick={() => data.workspace.tracking_state === 'running' ? void pauseSession() : void startSession('resume')}>{data.workspace.tracking_state === 'running' ? <><Pause size={15}/> Pause timer</> : <><Play size={15}/> Resume timer</>}</button>}</div></section>
+      <section className="tasking-heading"><div><span className="workspace-kicker">ASSIGNMENT #{data.assignment.id}</span><h1>{data.listing.title}</h1><p>{data.listing.organization} · {data.listing.category}</p></div><div className="tasking-heading-right"><span className="tasking-budget">Estimated worker earnings <b>{money(workerShareMinor, data.listing.currency)}</b></span>{hasConsent && isWritable && <button className="tasking-secondary" disabled={busy === 'pause'} onClick={() => data.workspace.tracking_state === 'running' ? void pauseSession() : void startSession('resume')}>{data.workspace.tracking_state === 'running' ? <><Pause size={15}/> Pause timer</> : <><Play size={15}/> Resume timer</>}</button>}</div></section>
       {error && <div className="tasking-alert" role="alert"><span>{error}</span><button aria-label="Dismiss" onClick={() => setError('')}><X size={16}/></button></div>}
 
       {!hasConsent && data.workspace.consent_status === 'pending' && isWritable && <section className="tasking-consent tasking-card">
         <header><div className="tasking-card-title"><ShieldCheck size={19}/><h2>Review task consent</h2></div><span className="tasking-state tasking-pending">Consent required</span></header>
         <h3>{data.listing.title}</h3><p className="tasking-muted">Assigned by {data.listing.organization}</p>
-        <div className="tasking-facts"><div><span>Worker share</span><b>{money(data.assignment.worker_amount_minor, data.listing.currency)}</b></div><div><span>Category</span><b>{data.listing.category}</b></div><div><span>Deadline</span><b>{dateLabel}</b></div><div><span>Time tracking</span><b>Meaningful active work only</b></div></div>
-        <div className="tasking-guidelines"><h3>Working conditions</h3><ul><li>Follow the task instructions and submit work you completed yourself.</li><li>Active time is counted only from meaningful interactions while this page is visible and focused.</li><li>DWP records interaction signals and time intervals; it does not record raw keystrokes.</li><li>Your response and uploaded deliverables will be available to the employer for review.</li><li>You can return an incomplete assignment with a reason. The employer will see the status and reason.</li><li>Approved work follows the assignment’s recorded payment mode and review process.</li></ul></div>
+        <div className="tasking-facts"><div><span>Payment model</span><b>{data.listing.payment_model==='hourly'?`Hourly · ${money(data.listing.hourly_rate_minor??0,data.listing.currency)}/hr`:'Fixed price'}</b></div><div><span>Estimated worker earnings</span><b>{money(workerShareMinor, data.listing.currency)}{data.listing.payment_model==='hourly'?' at estimated duration':''}</b></div><div><span>Estimated duration</span><b>{data.listing.estimated_duration_hours ?? '—'} hours</b></div><div><span>Completion deadline</span><b>{dateLabel}</b></div><div><span>Time tracking</span><b>{data.listing.tracking_method==='active_time'?'DWP active-time tracking':'Agreed task duration'}</b></div><div><span>Maximum payable hours</span><b>{data.listing.max_payable_hours ?? '—'}</b></div><div><span>Worker headcount</span><b>{data.listing.required_workers}</b></div></div>
+        {deviceRequirementLines(data.listing.device_requirements).length > 0 && <div className="tasking-guidelines"><h3>Device eligibility</h3><p>You declared: {(data.listing.worker_devices ?? []).map(id => deviceNames[id] ?? id).join(', ') || 'No devices'}</p><ul>{deviceRequirementLines(data.listing.device_requirements).map(line => <li key={line}>{line}</li>)}</ul></div>}
+        <div className="tasking-guidelines"><h3>Working conditions</h3><ul><li>Follow the task instructions and submit work you completed yourself.</li><li>{data.listing.tracking_method==='active_time'?'Only verified active work while this page is visible and focused is payable, up to the maximum payable hours.':'Hourly work uses the agreed task duration; time is still recorded for monitoring.'}</li><li>DWP records interaction signals and time intervals; it does not record raw keystrokes.</li><li>Your response and uploaded deliverables will be available to the employer for review.</li><li>You can return an incomplete assignment with a reason. The employer will see the status and reason.</li><li>Copying task content is {data.listing.allow_copy?'allowed':'disabled'}; pasting into response fields is {data.listing.allow_paste?'allowed':'disabled'}.</li><li>Approved work follows the assignment’s recorded payment model, fee and review process.</li></ul></div>
         <label className="tasking-consent-check"><input type="checkbox" checked={consentChecked} onChange={event => setConsentChecked(event.target.checked)}/><span>I have reviewed the task instructions and agree to these working conditions.</span></label>
         <label className="tasking-reason-label">If declining, tell the employer why<textarea rows={2} maxLength={2000} value={declineReason} onChange={event => setDeclineReason(event.target.value)} placeholder="Reason for returning this assignment"/></label>
         <div className="tasking-consent-actions"><button className="tasking-danger-outline" disabled={busy !== ''} onClick={() => void recordConsent('decline')}>Decline and return</button><button className="tasking-primary" disabled={!consentChecked || busy !== ''} onClick={() => void recordConsent('accept')}>{busy === 'accept' ? 'Saving consent…' : 'Accept and open task'}</button></div>
@@ -388,11 +407,11 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
       {hasConsent && isWritable && <>
         <div className="tasking-progress"><div><span>Task progress</span><b>{progress}%</b></div><div className="tasking-progress-track"><span style={{ width: `${progress}%` }}/></div><div className="tasking-progress-steps"><span className="complete"><Check size={13}/> Consent accepted</span><span className={hasResponse ? 'complete' : ''}>{hasResponse && <Check size={13}/>} Response {hasResponse ? 'ready' : 'in progress'}</span><span>Employer review</span></div></div>
         <div className="tasking-layout">
-          <aside className="tasking-card tasking-guide"><div className="tasking-card-title"><FileUp size={17}/><h2>Guidelines</h2></div><h3>Task instructions</h3><div className="tasking-copy">{data.listing.description}</div>{data.listing.requirements && <><hr/><h3>Quality requirements</h3><div className="tasking-copy">{data.listing.requirements}</div></>}<hr/><div className="tasking-timing"><span>Deadline</span><b>{dateLabel}</b></div><div className="tasking-timing"><span>Timer status</span><b>{data.workspace.tracking_state === 'running' ? 'Running' : data.workspace.tracking_state === 'paused' ? 'Paused' : 'Stopped'}</b></div></aside>
+          <aside className="tasking-card tasking-guide"><div className="tasking-card-title"><FileUp size={17}/><h2>Guidelines</h2></div><h3>Task instructions</h3><div className="tasking-copy" onCopyCapture={blockCopy}>{data.listing.description}</div>{data.listing.requirements && <><hr/><h3>Quality requirements</h3><div className="tasking-copy" onCopyCapture={blockCopy}>{data.listing.requirements}</div></>}{data.listing.task_guidelines&&<><hr/><h3>Employer task guidelines</h3><div className="tasking-copy" onCopyCapture={blockCopy}>{data.listing.task_guidelines}</div></>}{deviceRequirementLines(data.listing.device_requirements).length > 0 && <><hr/><h3>Device requirements</h3><ul>{deviceRequirementLines(data.listing.device_requirements).map(line => <li key={line}>{line}</li>)}</ul></>}<hr/><div className="tasking-timing"><span>Deadline</span><b>{dateLabel}</b></div><div className="tasking-timing"><span>Time method</span><b>{data.listing.tracking_method==='active_time'?'DWP active-time':'Agreed task duration'}</b></div><div className="tasking-timing"><span>Timer status</span><b>{data.workspace.tracking_state === 'running' ? 'Running' : data.workspace.tracking_state === 'paused' ? 'Paused' : 'Stopped'}</b></div></aside>
           <form className="tasking-card tasking-work" onSubmit={submitWork}>
             <header><div><span className="workspace-kicker">TASK CONTENT</span><h2>{data.listing.title}</h2></div><span className="tasking-save"><Save size={14}/>{saveLabel}</span></header>
-            <TaskContent text={data.listing.description}/>
-            <div className="tasking-editor">
+            <div onCopyCapture={blockCopy}><TaskContent text={data.listing.description}/></div>
+            <div className="tasking-editor" onPasteCapture={blockPaste}>
               {mode === 'annotation' ? <>
                 <label>Annotation label<input value={draft.annotation_label} onChange={event => setDraftValue('annotation_label', event.target.value)} placeholder="Enter the label required by the instructions"/></label>
                 <label>Annotation notes<textarea rows={7} value={draft.annotation_notes} onChange={event => setDraftValue('annotation_notes', event.target.value)} placeholder="Explain the annotation where needed"/></label>

@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.urls import path
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework.throttling import ScopedRateThrottle
@@ -32,7 +33,7 @@ from .views import (
 
 class AdminTokenView(TokenObtainPairView):
     serializer_class = AdminTokenSerializer
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedRateThrottle] if settings.API_THROTTLING_ENABLED else []
     throttle_scope = "admin_login"
 
 

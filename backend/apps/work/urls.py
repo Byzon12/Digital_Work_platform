@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import ApplicationDecisionView, ApplicationListCreateView, AssignmentHistoryView, AssignmentListCreateView, AssignmentPaymentView, AssignmentReviewView, SubmissionListCreateView
+from .views import ApplicationDecisionView, ApplicationListCreateView, AssignmentHistoryView, AssignmentListCreateView, AssignmentPaymentView, AssignmentReviewView, ReturnedWorkActionView, ReturnedWorkListView, ReturnedWorkRespondView, SubmissionListCreateView, WorkerPerformanceView
 from .tasking import AssignmentTaskingView, TaskingAttachmentDownloadView, TaskingAttachmentUploadView, TaskingConsentView, TaskingDraftView, TaskingReturnView, TaskingSessionView
 
 urlpatterns = [
@@ -7,6 +7,11 @@ urlpatterns = [
     path("applications/<int:pk>/decision/", ApplicationDecisionView.as_view()),
     path("assignments/", AssignmentListCreateView.as_view()),
     path("assignments/<int:pk>/review/", AssignmentReviewView.as_view()),
+    path("returned-work/", ReturnedWorkListView.as_view()),
+    path("returned-work/<int:pk>/action/", ReturnedWorkActionView.as_view()),
+    path("returned-work/<int:pk>/respond/", ReturnedWorkRespondView.as_view()),
+    path("workers/me/performance/", WorkerPerformanceView.as_view()),
+    path("workers/<int:worker_id>/performance/", WorkerPerformanceView.as_view()),
     path("assignments/<int:pk>/payment/", AssignmentPaymentView.as_view()),
     path("assignments/<int:pk>/history/", AssignmentHistoryView.as_view()),
     path("assignments/<int:pk>/tasking/", AssignmentTaskingView.as_view()),

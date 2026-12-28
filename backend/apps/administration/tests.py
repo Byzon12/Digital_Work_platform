@@ -55,11 +55,13 @@ class AdminRoleAccessTests(APITestCase):
         return client
 
     def test_admin_password_login_does_not_require_an_authenticator_code(self):
+        from django.conf import settings
         from apps.administration.urls import AdminTokenView
         from rest_framework.throttling import ScopedRateThrottle
 
         self.assertEqual(AdminTokenView.throttle_scope, "admin_login")
-        self.assertEqual(AdminTokenView.throttle_classes, [ScopedRateThrottle])
+        expected_throttles = [ScopedRateThrottle] if settings.API_THROTTLING_ENABLED else []
+        self.assertEqual(AdminTokenView.throttle_classes, expected_throttles)
         response = APIClient().post(
             "/api/v1/admin/auth/token/",
             {"username": "rbac_support_admin", "password": "Strong-test-password-934!"},

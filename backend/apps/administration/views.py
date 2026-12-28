@@ -10,6 +10,7 @@ import time
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import PasswordResetForm
 from django.contrib.auth.models import Group
+from django.conf import settings
 from django.http import HttpResponse
 from django.db import connection, transaction
 from django.db.models import Avg, Count, F, Max, Q, Sum
@@ -96,7 +97,7 @@ def client_telemetry_snapshot(now=None):
 
 class ClientTelemetryView(APIView):
     permission_classes = [permissions.IsAuthenticated]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedRateThrottle] if settings.API_THROTTLING_ENABLED else []
     throttle_scope = "client_telemetry"
 
     def post(self, request):
@@ -996,6 +997,10 @@ class AdminListingActionView(APIView):
                 if listing.status == WorkListing.Status.OPEN:
                     return Response({"detail": "This work is already open."}, status=status.HTTP_400_BAD_REQUEST)
                 if listing.status == WorkListing.Status.CLOSED:
+                    if listing.close_reason == WorkListing.CloseReason.HEADCOUNT:
+                        return Response({"detail": "The required worker headcount is already assigned. Create new work to recruit additional workers."}, status=status.HTTP_400_BAD_REQUEST)
+                    if listing.close_reason == WorkListing.CloseReason.CAPACITY and listing.max_applicants is not None and listing.applications.count() >= listing.max_applicants:
+                        return Response({"detail": "Applicant capacity is full. The employer must increase the applicant limit before recruitment can reopen."}, status=status.HTTP_400_BAD_REQUEST)
                     previously_approved = AdminAuditEvent.objects.filter(
                         target_type="listing", target_id=str(listing.pk), action="listing.approve"
                     ).exists()
@@ -1029,9 +1034,13 @@ class AdminListingActionView(APIView):
                             detail = f"This listing's escrow is {escrow_status}. Reopen requires a held budget; paid or refunded budgets need new work, and missing or failed budgets need funding."
                         return Response({"detail": detail, "escrow_status": escrow_status, "payment_mode": payment_mode}, status=status.HTTP_400_BAD_REQUEST)
             listing.status = transitions[action]
+            if action == "close":
+                listing.close_reason = WorkListing.CloseReason.EMPLOYER
+            elif action == "reopen":
+                listing.close_reason = ""
         else:
             return Response({"detail": "Choose approve, reject, pause, close or reopen and provide a reason."}, status=status.HTTP_400_BAD_REQUEST)
-        listing.save(update_fields=["status", "updated_at"])
+        listing.save(update_fields=["status", "close_reason", "updated_at"])
         audit(request, f"listing.{action}", "listing", pk, reason)
         refund_started = None
         refund_message = ""

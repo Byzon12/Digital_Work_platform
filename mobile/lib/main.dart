@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -153,8 +154,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   String paymentMode = 'unknown';
   String employerSection = 'Overview';
   int? userId;
+  Map<String, dynamic>? workerPerformance;
+  final Set<int> reviewSubmitting = <int>{};
   Future<String?>? refreshInFlight;
   Timer? clientTelemetryTimer;
+  Timer? notificationsTimer;
   Stopwatch clientUptime = Stopwatch();
   String? clientTelemetrySessionId;
   int? lastClientApiLatencyMs;
@@ -191,7 +195,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       submissions = [],
       wallets = [],
       memberships = [],
-      ledger = [];
+      ledger = [],
+      notifications = [];
   final GlobalKey opportunitiesKey = GlobalKey();
   @override
   void initState() {
@@ -200,7 +205,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     telemetryFlutterErrorHandler = (details) {
       previousFlutterErrorHandler?.call(details);
       unawaited(_sendClientTelemetry(
-          eventType: 'crash', errorType: details.exception.runtimeType.toString()));
+          eventType: 'crash',
+          errorType: details.exception.runtimeType.toString()));
     };
     FlutterError.onError = telemetryFlutterErrorHandler;
     _load();
@@ -209,6 +215,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   @override
   void dispose() {
     clientTelemetryTimer?.cancel();
+    notificationsTimer?.cancel();
     displayNameController.dispose();
     firstNameController.dispose();
     lastNameController.dispose();
@@ -296,6 +303,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 
   Future<void> _logout() async {
     clientTelemetryTimer?.cancel();
+    notificationsTimer?.cancel();
+    notificationsTimer = null;
     clientTelemetrySessionId = null;
     clientUptime = Stopwatch();
     final prefs = await SharedPreferences.getInstance();
@@ -484,7 +493,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       final result = jsonDecode(response.body) as Map<String, dynamic>;
       if (response.statusCode >= 400) {
         final detail = result['detail'] ??
-            result.values.expand((value) => value is List ? value : [value]).join(' ');
+            result.values
+                .expand((value) => value is List ? value : [value])
+                .join(' ');
         throw Exception('Could not send application: $detail');
       }
       if (mounted) setState(() => applications = [result, ...applications]);
@@ -538,7 +549,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         ? <String, dynamic>{}
         : jsonDecode(result.body) as Map<String, dynamic>;
     if (result.statusCode >= 400) {
-      final detail = decoded['detail'] ?? decoded.values.expand((value) => value is List ? value : [value]).join(' ');
+      final detail = decoded['detail'] ??
+          decoded.values
+              .expand((value) => value is List ? value : [value])
+              .join(' ');
       throw Exception(detail.toString());
     }
     return decoded;
@@ -556,8 +570,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       final storedNotifications = preferences['notifications'];
       defaults.addAll(preferences);
       defaults['notifications'] = {
-        ...Map<String, dynamic>.from(accountPreferences['notifications'] as Map),
-        if (storedNotifications is Map) ...Map<String, dynamic>.from(storedNotifications),
+        ...Map<String, dynamic>.from(
+            accountPreferences['notifications'] as Map),
+        if (storedNotifications is Map)
+          ...Map<String, dynamic>.from(storedNotifications),
       };
       if (!mounted) return;
       setState(() {
@@ -570,7 +586,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         phoneNumberController.text = value['phone_number'] as String? ?? '';
       });
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) setState(() => accountSettingsLoading = false);
     }
@@ -586,10 +604,15 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         'email': emailController.text.trim(),
         'phone_number': phoneNumberController.text.trim(),
       });
-      if (mounted) setState(() => accountSettings = saved as Map<String, dynamic>);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile details saved.')));
+      if (mounted)
+        setState(() => accountSettings = saved as Map<String, dynamic>);
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Profile details saved.')));
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) setState(() => accountSettingsSaving = false);
     }
@@ -598,11 +621,17 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   Future<void> _saveAccountPreferences() async {
     setState(() => accountSettingsSaving = true);
     try {
-      final saved = await _authorizedJson('/me/', 'PATCH', {'preferences': accountPreferences});
-      if (mounted) setState(() => accountSettings = saved as Map<String, dynamic>);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Preferences saved to your account.')));
+      final saved = await _authorizedJson(
+          '/me/', 'PATCH', {'preferences': accountPreferences});
+      if (mounted)
+        setState(() => accountSettings = saved as Map<String, dynamic>);
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Preferences saved to your account.')));
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) setState(() => accountSettingsSaving = false);
     }
@@ -616,10 +645,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         'new_password': newPasswordController.text,
         'confirm_password': confirmPasswordController.text,
       });
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Password changed. Sign in again on your devices.')));
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Password changed. Sign in again on your devices.')));
       await _logout();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) setState(() => accountPasswordSaving = false);
     }
@@ -645,99 +678,307 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final notifications = Map<String, dynamic>.from(
         accountPreferences['notifications'] as Map? ?? const {});
     Widget field(String label, TextEditingController controller,
-            {TextInputType? keyboardType, bool email = false}) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: TextField(
-            controller: controller,
-            keyboardType: keyboardType,
-            textCapitalization:
-                email ? TextCapitalization.none : TextCapitalization.words,
-            decoration: InputDecoration(
-                labelText: label,
-                border: const OutlineInputBorder(),
-                isDense: true)));
-    return ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 28), children: [
-      Text('Account settings',
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-      const SizedBox(height: 4),
-      Text('Manage your ${employerMode ? 'employer' : 'worker'} account, privacy, and sign-in security.',
-          style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 12)),
-      const SizedBox(height: 14),
-      Card(
-          color: Colors.white,
-          child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Row(children: [Icon(Icons.person_outline, color: primaryBlue), SizedBox(width: 8), Text('Personal information', style: TextStyle(fontWeight: FontWeight.w700))]),
-                const SizedBox(height: 12),
-                field('Display name', displayNameController),
-                field('Email address', emailController, keyboardType: TextInputType.emailAddress, email: true),
-                Row(children: [Expanded(child: field('First name', firstNameController)), const SizedBox(width: 9), Expanded(child: field('Last name', lastNameController))]),
-                field('Phone number', phoneNumberController, keyboardType: TextInputType.phone),
-                TextFormField(readOnly: true, initialValue: accountSettings['username'] as String? ?? '', decoration: const InputDecoration(labelText: 'Username', border: OutlineInputBorder(), isDense: true)),
-                const SizedBox(height: 12),
-                SizedBox(width: double.infinity, child: FilledButton(onPressed: accountSettingsSaving ? null : _saveAccountProfile, child: Text(accountSettingsSaving ? 'Saving…' : 'Save profile')))
-              ]))),
-      const SizedBox(height: 10),
-      Card(
-          color: Colors.white,
-          child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Row(children: [Icon(Icons.tune, color: primaryBlue), SizedBox(width: 8), Text('Preferences and privacy', style: TextStyle(fontWeight: FontWeight.w700))]),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                    value: accountPreferences['theme'] as String? ?? 'system',
-                    decoration: const InputDecoration(labelText: 'Appearance', border: OutlineInputBorder(), isDense: true),
-                    items: const [DropdownMenuItem(value: 'system', child: Text('Use device setting')), DropdownMenuItem(value: 'light', child: Text('Light')), DropdownMenuItem(value: 'dark', child: Text('Dark'))],
-                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'theme': value}); }),
-                const SizedBox(height: 9),
-                DropdownButtonFormField<String>(
-                    value: accountPreferences['language'] as String? ?? 'en',
-                    decoration: const InputDecoration(labelText: 'Language', border: OutlineInputBorder(), isDense: true),
-                    items: const [DropdownMenuItem(value: 'en', child: Text('English')), DropdownMenuItem(value: 'sw', child: Text('Kiswahili'))],
-                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'language': value}); }),
-                const SizedBox(height: 9),
-                DropdownButtonFormField<String>(
-                    value: accountPreferences['timezone'] as String? ?? 'Africa/Nairobi',
-                    decoration: const InputDecoration(labelText: 'Time zone', border: OutlineInputBorder(), isDense: true),
-                    items: const [DropdownMenuItem(value: 'Africa/Nairobi', child: Text('East Africa Time')), DropdownMenuItem(value: 'UTC', child: Text('UTC'))],
-                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'timezone': value}); }),
-                const SizedBox(height: 9),
-                DropdownButtonFormField<String>(
-                    value: accountPreferences['profile_visibility'] as String? ?? 'platform',
-                    decoration: const InputDecoration(labelText: 'Profile visibility', border: OutlineInputBorder(), isDense: true),
-                    items: const [DropdownMenuItem(value: 'platform', child: Text('DWP members')), DropdownMenuItem(value: 'public', child: Text('Public')), DropdownMenuItem(value: 'private', child: Text('Private'))],
-                    onChanged: (value) { if (value != null) setState(() => accountPreferences = {...accountPreferences, 'profile_visibility': value}); }),
-                SwitchListTile.adaptive(contentPadding: EdgeInsets.zero, title: const Text('Discoverable to matching opportunities', style: TextStyle(fontSize: 12)), subtitle: const Text('Allow your account to appear in relevant talent searches.', style: TextStyle(fontSize: 10)), value: accountPreferences['discoverable'] as bool? ?? true, onChanged: (value) => setState(() => accountPreferences = {...accountPreferences, 'discoverable': value})),
-                const Divider(),
-                const Text('Notification preferences', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-                const SizedBox(height: 3),
-                Text('Delivery depends on notification channels being available.', style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 10)),
-                ...const {'applications': 'Application updates', 'assignments': 'Task and project updates', 'messages': 'Messages', 'payments': 'Payment updates', 'product_updates': 'Product news'}.entries.map((entry) => SwitchListTile.adaptive(contentPadding: EdgeInsets.zero, dense: true, title: Text(entry.value, style: const TextStyle(fontSize: 12)), value: notifications[entry.key] as bool? ?? false, onChanged: (value) { setState(() { accountPreferences = {...accountPreferences, 'notifications': {...notifications, entry.key: value}}; }); })),
-                SizedBox(width: double.infinity, child: FilledButton(onPressed: accountSettingsSaving ? null : _saveAccountPreferences, child: Text(accountSettingsSaving ? 'Saving…' : 'Save preferences')))
-              ]))),
-      const SizedBox(height: 10),
-      Card(
-          color: Colors.white,
-          child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Row(children: [Icon(Icons.lock_outline, color: primaryBlue), SizedBox(width: 8), Text('Password and sign-in', style: TextStyle(fontWeight: FontWeight.w700))]),
-                const SizedBox(height: 6),
-                Text('Changing your password signs out active sessions on your devices.', style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 10)),
-                const SizedBox(height: 12),
-                TextField(controller: currentPasswordController, obscureText: true, decoration: const InputDecoration(labelText: 'Current password', border: OutlineInputBorder(), isDense: true)),
-                const SizedBox(height: 9),
-                TextField(controller: newPasswordController, obscureText: true, decoration: const InputDecoration(labelText: 'New password (at least 10 characters)', border: OutlineInputBorder(), isDense: true)),
-                const SizedBox(height: 9),
-                TextField(controller: confirmPasswordController, obscureText: true, decoration: const InputDecoration(labelText: 'Confirm new password', border: OutlineInputBorder(), isDense: true)),
-                const SizedBox(height: 12),
-                SizedBox(width: double.infinity, child: OutlinedButton(onPressed: accountPasswordSaving ? null : _changeAccountPassword, child: Text(accountPasswordSaving ? 'Updating…' : 'Change password')))
-              ]))),
-      const SizedBox(height: 10),
-      Card(color: const Color(0xFFEFF6FF), child: ListTile(leading: const Icon(Icons.verified_user_outlined, color: primaryBlue), title: Text('${employerMode ? 'Employer' : 'Worker'} account access', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), subtitle: const Text('Your account type is fixed. Contact platform support if you need access help.', style: TextStyle(fontSize: 10))))
-    ]);
+            {TextInputType? keyboardType, bool email = false}) =>
+        Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: TextField(
+                controller: controller,
+                keyboardType: keyboardType,
+                textCapitalization:
+                    email ? TextCapitalization.none : TextCapitalization.words,
+                decoration: InputDecoration(
+                    labelText: label,
+                    border: const OutlineInputBorder(),
+                    isDense: true)));
+    return ListView(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+        children: [
+          Text('Account settings',
+              style:
+                  const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(
+              'Manage your ${employerMode ? 'employer' : 'worker'} account, privacy, and sign-in security.',
+              style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 12)),
+          const SizedBox(height: 14),
+          Card(
+              color: Colors.white,
+              child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(children: [
+                          Icon(Icons.person_outline, color: primaryBlue),
+                          SizedBox(width: 8),
+                          Text('Personal information',
+                              style: TextStyle(fontWeight: FontWeight.w700))
+                        ]),
+                        const SizedBox(height: 12),
+                        field('Display name', displayNameController),
+                        field('Email address', emailController,
+                            keyboardType: TextInputType.emailAddress,
+                            email: true),
+                        Row(children: [
+                          Expanded(
+                              child: field('First name', firstNameController)),
+                          const SizedBox(width: 9),
+                          Expanded(
+                              child: field('Last name', lastNameController))
+                        ]),
+                        field('Phone number', phoneNumberController,
+                            keyboardType: TextInputType.phone),
+                        TextFormField(
+                            readOnly: true,
+                            initialValue:
+                                accountSettings['username'] as String? ?? '',
+                            decoration: const InputDecoration(
+                                labelText: 'Username',
+                                border: OutlineInputBorder(),
+                                isDense: true)),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                            width: double.infinity,
+                            child: FilledButton(
+                                onPressed: accountSettingsSaving
+                                    ? null
+                                    : _saveAccountProfile,
+                                child: Text(accountSettingsSaving
+                                    ? 'Saving…'
+                                    : 'Save profile')))
+                      ]))),
+          const SizedBox(height: 10),
+          Card(
+              color: Colors.white,
+              child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(children: [
+                          Icon(Icons.tune, color: primaryBlue),
+                          SizedBox(width: 8),
+                          Text('Preferences and privacy',
+                              style: TextStyle(fontWeight: FontWeight.w700))
+                        ]),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<String>(
+                            value: accountPreferences['theme'] as String? ??
+                                'system',
+                            decoration: const InputDecoration(
+                                labelText: 'Appearance',
+                                border: OutlineInputBorder(),
+                                isDense: true),
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'system',
+                                  child: Text('Use device setting')),
+                              DropdownMenuItem(
+                                  value: 'light', child: Text('Light')),
+                              DropdownMenuItem(
+                                  value: 'dark', child: Text('Dark'))
+                            ],
+                            onChanged: (value) {
+                              if (value != null)
+                                setState(() => accountPreferences = {
+                                      ...accountPreferences,
+                                      'theme': value
+                                    });
+                            }),
+                        const SizedBox(height: 9),
+                        DropdownButtonFormField<String>(
+                            value: accountPreferences['language'] as String? ??
+                                'en',
+                            decoration: const InputDecoration(
+                                labelText: 'Language',
+                                border: OutlineInputBorder(),
+                                isDense: true),
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'en', child: Text('English')),
+                              DropdownMenuItem(
+                                  value: 'sw', child: Text('Kiswahili'))
+                            ],
+                            onChanged: (value) {
+                              if (value != null)
+                                setState(() => accountPreferences = {
+                                      ...accountPreferences,
+                                      'language': value
+                                    });
+                            }),
+                        const SizedBox(height: 9),
+                        DropdownButtonFormField<String>(
+                            value: accountPreferences['timezone'] as String? ??
+                                'Africa/Nairobi',
+                            decoration: const InputDecoration(
+                                labelText: 'Time zone',
+                                border: OutlineInputBorder(),
+                                isDense: true),
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'Africa/Nairobi',
+                                  child: Text('East Africa Time')),
+                              DropdownMenuItem(value: 'UTC', child: Text('UTC'))
+                            ],
+                            onChanged: (value) {
+                              if (value != null)
+                                setState(() => accountPreferences = {
+                                      ...accountPreferences,
+                                      'timezone': value
+                                    });
+                            }),
+                        const SizedBox(height: 9),
+                        DropdownButtonFormField<String>(
+                            value: accountPreferences['profile_visibility']
+                                    as String? ??
+                                'platform',
+                            decoration: const InputDecoration(
+                                labelText: 'Profile visibility',
+                                border: OutlineInputBorder(),
+                                isDense: true),
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'platform',
+                                  child: Text('DWP members')),
+                              DropdownMenuItem(
+                                  value: 'public', child: Text('Public')),
+                              DropdownMenuItem(
+                                  value: 'private', child: Text('Private'))
+                            ],
+                            onChanged: (value) {
+                              if (value != null)
+                                setState(() => accountPreferences = {
+                                      ...accountPreferences,
+                                      'profile_visibility': value
+                                    });
+                            }),
+                        SwitchListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                                'Discoverable to matching opportunities',
+                                style: TextStyle(fontSize: 12)),
+                            subtitle: const Text(
+                                'Allow your account to appear in relevant talent searches.',
+                                style: TextStyle(fontSize: 10)),
+                            value:
+                                accountPreferences['discoverable'] as bool? ??
+                                    true,
+                            onChanged: (value) => setState(() =>
+                                accountPreferences = {
+                                  ...accountPreferences,
+                                  'discoverable': value
+                                })),
+                        const Divider(),
+                        const Text('Notification preferences',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700, fontSize: 12)),
+                        const SizedBox(height: 3),
+                        Text(
+                            'Delivery depends on notification channels being available.',
+                            style: TextStyle(
+                                color: Colors.blueGrey.shade600, fontSize: 10)),
+                        ...const {
+                          'applications': 'Application updates',
+                          'assignments': 'Task and project updates',
+                          'messages': 'Messages',
+                          'payments': 'Payment updates',
+                          'product_updates': 'Product news'
+                        }.entries.map((entry) => SwitchListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: Text(entry.value,
+                                style: const TextStyle(fontSize: 12)),
+                            value: notifications[entry.key] as bool? ?? false,
+                            onChanged: (value) {
+                              setState(() {
+                                accountPreferences = {
+                                  ...accountPreferences,
+                                  'notifications': {
+                                    ...notifications,
+                                    entry.key: value
+                                  }
+                                };
+                              });
+                            })),
+                        SizedBox(
+                            width: double.infinity,
+                            child: FilledButton(
+                                onPressed: accountSettingsSaving
+                                    ? null
+                                    : _saveAccountPreferences,
+                                child: Text(accountSettingsSaving
+                                    ? 'Saving…'
+                                    : 'Save preferences')))
+                      ]))),
+          const SizedBox(height: 10),
+          Card(
+              color: Colors.white,
+              child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(children: [
+                          Icon(Icons.lock_outline, color: primaryBlue),
+                          SizedBox(width: 8),
+                          Text('Password and sign-in',
+                              style: TextStyle(fontWeight: FontWeight.w700))
+                        ]),
+                        const SizedBox(height: 6),
+                        Text(
+                            'Changing your password signs out active sessions on your devices.',
+                            style: TextStyle(
+                                color: Colors.blueGrey.shade600, fontSize: 10)),
+                        const SizedBox(height: 12),
+                        TextField(
+                            controller: currentPasswordController,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                                labelText: 'Current password',
+                                border: OutlineInputBorder(),
+                                isDense: true)),
+                        const SizedBox(height: 9),
+                        TextField(
+                            controller: newPasswordController,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                                labelText:
+                                    'New password (at least 10 characters)',
+                                border: OutlineInputBorder(),
+                                isDense: true)),
+                        const SizedBox(height: 9),
+                        TextField(
+                            controller: confirmPasswordController,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                                labelText: 'Confirm new password',
+                                border: OutlineInputBorder(),
+                                isDense: true)),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                                onPressed: accountPasswordSaving
+                                    ? null
+                                    : _changeAccountPassword,
+                                child: Text(accountPasswordSaving
+                                    ? 'Updating…'
+                                    : 'Change password')))
+                      ]))),
+          const SizedBox(height: 10),
+          Card(
+              color: const Color(0xFFEFF6FF),
+              child: ListTile(
+                  leading: const Icon(Icons.verified_user_outlined,
+                      color: primaryBlue),
+                  title: Text(
+                      '${employerMode ? 'Employer' : 'Worker'} account access',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w700, fontSize: 12)),
+                  subtitle: const Text(
+                      'Your account type is fixed. Contact platform support if you need access help.',
+                      style: TextStyle(fontSize: 10))))
+        ]);
   }
 
   Future<String?> _refreshAccessToken() async {
@@ -811,6 +1052,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         ledger = [..._results(values[6]), ..._results(values[7])];
         submissions = _results(values[8]);
       });
+      unawaited(_refreshNotifications());
+      if (!employerMode) unawaited(_refreshWorkerPerformance());
+      notificationsTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+        unawaited(_refreshNotifications());
+        if (!employerMode) unawaited(_refreshWorkerPerformance());
+      });
       _startClientTelemetry();
     } catch (e) {
       unawaited(_sendClientTelemetry(
@@ -823,12 +1070,121 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     }
   }
 
+  Future<void> _refreshNotifications() async {
+    if (token == null) return;
+    try {
+      final result = await _authorizedGet('/notifications/');
+      if (!mounted || token == null) return;
+      setState(() => notifications = _results(result));
+    } catch (_) {
+      // Notification delivery is optional and must not block either workspace.
+    }
+  }
+
+  Future<void> _refreshWorkerPerformance() async {
+    if (token == null || employerMode) return;
+    try {
+      final result = await _authorizedGet('/workers/me/performance/');
+      if (mounted && result is Map<String, dynamic>) {
+        setState(() => workerPerformance = result);
+      }
+    } catch (_) {
+      // Performance data is supplemental and should not block worker access.
+    }
+  }
+
+  Future<void> _markNotificationRead(int id) async {
+    try {
+      final saved =
+          await _authorizedJson('/notifications/$id/read/', 'POST', {});
+      if (!mounted) return;
+      setState(() {
+        notifications = notifications
+            .map((item) => item['id'] == id
+                ? Map<String, dynamic>.from(saved as Map)
+                : item)
+            .toList();
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Future<void> _showNotifications() async {
+    if (token == null) return;
+    await _refreshNotifications();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+            child: SizedBox(
+                height: MediaQuery.of(sheetContext).size.height * .72,
+                child: Column(children: [
+                  const Padding(
+                      padding: EdgeInsets.fromLTRB(18, 4, 18, 12),
+                      child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text('Notifications',
+                              style: TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.w700)))),
+                  Expanded(
+                      child: notifications.isEmpty
+                          ? const Center(child: Text('You’re all caught up.'))
+                          : ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 18),
+                              itemCount: notifications.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 4),
+                              itemBuilder: (context, index) {
+                                final item = notifications[index];
+                                final isRead = item['is_read'] == true;
+                                final created = DateTime.tryParse(
+                                    item['created_at'] as String? ?? '');
+                                return Card(
+                                    color: isRead
+                                        ? Colors.white
+                                        : const Color(0xFFEFF6FF),
+                                    child: ListTile(
+                                        leading: Icon(
+                                            item['category'] == 'payments'
+                                                ? Icons.payments_outlined
+                                                : item['category'] == 'messages'
+                                                    ? Icons.chat_bubble_outline
+                                                    : Icons.notifications_none,
+                                            color: primaryBlue),
+                                        title: Text(
+                                            item['title'] as String? ??
+                                                'DWP update',
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 13)),
+                                        subtitle: Text(
+                                            '${item['message'] ?? ''}${created == null ? '' : '\n${DateFormat.yMMMd().add_jm().format(created.toLocal())}'}'),
+                                        trailing: isRead
+                                            ? const Icon(Icons.done,
+                                                color: Colors.blueGrey)
+                                            : const Icon(Icons.circle,
+                                                size: 10, color: primaryBlue),
+                                        onTap: isRead
+                                            ? null
+                                            : () => _markNotificationRead(
+                                                item['id'] as int)));
+                              }))
+                ]))));
+  }
+
   String _newClientTelemetrySessionId() {
     final random = math.Random.secure();
     final bytes = List<int>.generate(16, (_) => random.nextInt(256));
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    final hex = bytes.map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+    final hex =
+        bytes.map((value) => value.toRadixString(16).padLeft(2, '0')).join();
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
   }
 
@@ -854,7 +1210,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             'ClientError';
     final payload = <String, dynamic>{
       'session_id': sessionId,
-      'platform': defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
+      'platform':
+          defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
       'app_version': '0.1.0+1',
       'event_type': eventType,
       'uptime_seconds': math.min(clientUptime.elapsed.inSeconds, 2678400),
@@ -889,51 +1246,296 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   }
 
   Future<void> _decision(int id, String decision) async {
-    final response = await http.post(
-        Uri.parse('$apiBase/applications/$id/decision/'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token'
-        },
-        body: jsonEncode({'decision': decision}));
-    if (response.statusCode >= 400) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Could not update this application.')));
-      return;
+    try {
+      await _authorizedJson(
+          '/applications/$id/decision/', 'POST', {'decision': decision});
+      await _loadWorkspace();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(decision == 'accepted'
+                ? 'Application accepted. The worker was notified.'
+                : 'Application declined. The worker was notified.')));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
     }
-    await _loadWorkspace();
   }
 
   Future<void> _review(int id, String decision) async {
-    final response = await http.post(
-        Uri.parse('$apiBase/assignments/$id/review/'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token'
-        },
-        body: jsonEncode({
-          'decision': decision,
-          'note': decision == 'approve'
-              ? 'Approved.'
-              : 'Please make the requested changes and resubmit.'
-        }));
-    if (response.statusCode >= 400) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not review this submission.')));
+    if (reviewSubmitting.contains(id)) return;
+    final latest = submissions
+        .where((item) => item['assignment'] == id)
+        .fold<Map<String, dynamic>?>(
+            null,
+            (best, current) => best == null ||
+                    (current['revision_number'] as int) >
+                        (best['revision_number'] as int)
+                ? current
+                : best);
+    if (latest == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('The submitted work could not be found.')));
       return;
     }
-    if (decision == 'approve') {
-      final result = jsonDecode(response.body) as Map<String, dynamic>;
-      final message = result['payout_message'] as String? ??
-          'M-Pesa payout is being processed.';
+    const fixedScores = {
+      'no_errors': 100,
+      'minor': 75,
+      'simple': 65,
+      'moderate': 40,
+    };
+    var classification = decision == 'approve' ? 'no_errors' : 'moderate';
+    var qualityScore = decision == 'approve' ? '100' : '40';
+    var feedback = '';
+    String? validationMessage;
+    final feedbackController = TextEditingController();
+    final scoreController = TextEditingController(text: qualityScore);
+    final reviewInput = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+                  title: Text(decision == 'approve'
+                      ? 'Review and approve work'
+                      : decision == 'revision'
+                          ? 'Request a revision'
+                          : 'Reject submitted work'),
+                  content: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    DropdownButtonFormField<String>(
+                        value: classification,
+                        decoration: const InputDecoration(
+                            labelText: 'Error classification',
+                            border: OutlineInputBorder()),
+                        items: const [
+                          DropdownMenuItem(
+                              value: 'no_errors',
+                              child: Text('No errors · 100%')),
+                          DropdownMenuItem(
+                              value: 'human_error',
+                              child: Text('Human errors · 90–99%')),
+                          DropdownMenuItem(
+                              value: 'minor',
+                              child: Text('Minor errors · 75%')),
+                          DropdownMenuItem(
+                              value: 'simple',
+                              child: Text('Simple errors · 65%')),
+                          DropdownMenuItem(
+                              value: 'moderate',
+                              child: Text('Moderate errors · 40%')),
+                          DropdownMenuItem(
+                              value: 'major',
+                              child: Text('Major errors · below 20%')),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setDialogState(() {
+                            classification = value;
+                            qualityScore = (fixedScores[value] ??
+                                    (value == 'human_error' ? 95 : 19))
+                                .toString();
+                            scoreController.text = qualityScore;
+                          });
+                        }),
+                    if (classification == 'human_error' ||
+                        classification == 'major') ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                          controller: scoreController,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                              labelText: 'Quality score (%)',
+                              helperText: classification == 'human_error'
+                                  ? 'Enter 90–99'
+                                  : 'Enter 0–19',
+                              border: const OutlineInputBorder()),
+                          onChanged: (value) => qualityScore = value)
+                    ],
+                    const SizedBox(height: 10),
+                    TextField(
+                        controller: feedbackController,
+                        minLines: 3,
+                        maxLines: 5,
+                        maxLength: 4000,
+                        decoration: const InputDecoration(
+                            labelText: 'Review feedback (required)',
+                            border: OutlineInputBorder()),
+                        onChanged: (value) => feedback = value),
+                    if (validationMessage != null)
+                      Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(validationMessage!,
+                              style: const TextStyle(color: Colors.red)))
+                  ])),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: () {
+                          final parsed = int.tryParse(qualityScore);
+                          final validScore = classification == 'human_error'
+                              ? parsed != null && parsed >= 90 && parsed <= 99
+                              : classification == 'major'
+                                  ? parsed != null && parsed >= 0 && parsed < 20
+                                  : parsed == fixedScores[classification];
+                          if (feedback.trim().length < 3) {
+                            setDialogState(() => validationMessage =
+                                'Write at least 3 characters of feedback.');
+                            return;
+                          }
+                          if (!validScore) {
+                            setDialogState(() => validationMessage =
+                                'Enter a score that matches this classification.');
+                            return;
+                          }
+                          Navigator.pop(dialogContext, {
+                            'classification': classification,
+                            'quality_score': parsed,
+                            'feedback': feedback.trim(),
+                          });
+                        },
+                        child: Text(decision == 'approve'
+                            ? 'Approve and settle'
+                            : decision == 'revision'
+                                ? 'Request revision'
+                                : 'Reject work'))
+                  ],
+                )));
+    feedbackController.dispose();
+    scoreController.dispose();
+    if (reviewInput == null) return;
+    setState(() => reviewSubmitting.add(id));
+    try {
+      final result = await _authorizedJson('/assignments/$id/review/', 'POST', {
+        'submission_id': latest['id'],
+        'decision': decision,
+        ...reviewInput,
+        'bonus_amount_minor': 0,
+      }) as Map<String, dynamic>;
+      await _loadWorkspace();
       if (mounted) {
+        final message = decision == 'approve'
+            ? 'Quality rating saved. ${result['payout_message'] as String? ?? 'Payment status updated.'}'
+            : decision == 'revision'
+                ? 'Revision requested. The worker has been notified.'
+                : 'Work rejected. The worker has been notified.';
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(message)));
       }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => reviewSubmitting.remove(id));
     }
-    await _loadWorkspace();
+  }
+
+  Future<void> _returnedWorkAction(
+      int caseId, String action, List<Map<String, dynamic>> applicants) async {
+    final messageController = TextEditingController();
+    int? applicationId;
+    String? validationMessage;
+    final result = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+                  title: Text({
+                    'message': 'Message worker',
+                    'offer_back': 'Offer work back to worker',
+                    'resolve': 'Resolve returned work',
+                    'reassign': 'Reassign returned work',
+                    'escalate': 'Escalate return case',
+                  }[action]!),
+                  content: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    if (action == 'reassign') ...[
+                      if (applicants.isEmpty)
+                        const Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                                'No other pending applicants are available for this listing.'))
+                      else
+                        DropdownButtonFormField<int>(
+                            initialValue: applicationId,
+                            decoration: const InputDecoration(
+                                labelText: 'Pending applicant',
+                                border: OutlineInputBorder()),
+                            items: applicants
+                                .map((app) => DropdownMenuItem<int>(
+                                    value: app['id'] as int,
+                                    child: Text(
+                                        'Worker #${app['worker']} · application #${app['id']}')))
+                                .toList(),
+                            onChanged: (value) =>
+                                setDialogState(() => applicationId = value)),
+                      const SizedBox(height: 10),
+                    ],
+                    TextField(
+                        controller: messageController,
+                        minLines: 3,
+                        maxLines: 5,
+                        maxLength: 4000,
+                        decoration: const InputDecoration(
+                            labelText: 'Message or resolution note',
+                            border: OutlineInputBorder())),
+                    if (validationMessage != null)
+                      Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(validationMessage!,
+                              style: const TextStyle(color: Colors.red)))
+                  ])),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: () {
+                          if (messageController.text.trim().length < 3) {
+                            setDialogState(() => validationMessage =
+                                'Enter a note with at least 3 characters.');
+                            return;
+                          }
+                          if (action == 'reassign' && applicationId == null) {
+                            setDialogState(() => validationMessage =
+                                'Select a pending applicant to reassign the work.');
+                            return;
+                          }
+                          Navigator.pop(dialogContext, {
+                            'action': action,
+                            'message': messageController.text.trim(),
+                            if (action == 'reassign')
+                              'application_id': applicationId,
+                          });
+                        },
+                        child: Text(action == 'offer_back'
+                            ? 'Offer assignment'
+                            : action == 'reassign'
+                                ? 'Reassign'
+                                : 'Save'))
+                  ],
+                )));
+    messageController.dispose();
+    if (result == null) return;
+    try {
+      final response = await _authorizedJson(
+              '/returned-work/$caseId/action/', 'POST', result)
+          as Map<String, dynamic>;
+      await _loadWorkspace();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(response['detail'] as String? ??
+                'Returned work updated. The worker has been notified.')));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
   }
 
   Future<void> _submitWork(int id, String savedPayoutPhone) async {
@@ -966,13 +1568,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 const SizedBox(height: 10),
                 if (!isMockPayment)
                   TextField(
-                    controller: payoutPhone,
-                    keyboardType: TextInputType.phone,
-                    decoration: const InputDecoration(
-                        labelText: 'M-Pesa payout number',
-                        hintText: '0712345678 or +254712345678',
-                        helperText:
-                            'Required for live M-Pesa payout after approval.'))
+                      controller: payoutPhone,
+                      keyboardType: TextInputType.phone,
+                      decoration: const InputDecoration(
+                          labelText: 'M-Pesa payout number',
+                          hintText: '0712345678 or +254712345678',
+                          helperText:
+                              'Required for live M-Pesa payout after approval.'))
               ])),
               actions: [
                 TextButton(
@@ -1185,7 +1787,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token'
         },
-        body: jsonEncode({'phone_number': paymentMode == 'daraja' ? values[5] : ''}));
+        body: jsonEncode(
+            {'phone_number': paymentMode == 'daraja' ? values[5] : ''}));
     if (funded.statusCode >= 400) {
       final error = jsonDecode(funded.body) as Map<String, dynamic>;
       setState(() => employerSection = 'Projects');
@@ -1240,7 +1843,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $token'
           },
-          body: jsonEncode({'phone_number': paymentMode == 'daraja' ? phone : ''}));
+          body: jsonEncode(
+              {'phone_number': paymentMode == 'daraja' ? phone : ''}));
       final result = jsonDecode(response.body) as Map<String, dynamic>;
       if (response.statusCode >= 400) {
         throw Exception(result['detail'] as String? ??
@@ -1287,6 +1891,16 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         assignments.where((a) => a['worker'] == userId).toList();
     final ownApplications =
         applications.where((a) => a['worker'] == userId).toList();
+    final qualityRating = workerPerformance?['quality_rating'];
+    final accuracyLabel = qualityRating is num
+        ? '${qualityRating.toStringAsFixed(qualityRating % 1 == 0 ? 0 : 2)}%'
+        : 'Not rated';
+    final reviewedTasks =
+        (workerPerformance?['reviewed_tasks'] as num?)?.toInt() ?? 0;
+    final revisionCount =
+        (workerPerformance?['revision_count'] as num?)?.toInt() ?? 0;
+    final rejectionCount =
+        (workerPerformance?['rejection_count'] as num?)?.toInt() ?? 0;
     Listing? findListing(dynamic id) {
       for (final item in listings) {
         if (item.id == id) return item;
@@ -1319,6 +1933,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         .toList();
     final submitted =
         employerAssignments.where((a) => a['status'] == 'submitted').toList();
+    final returnedAssignments = employerAssignments
+        .where((a) => a['status'] == 'returned' && a['return_case'] is Map)
+        .toList();
     final orgIds = memberships
         .where((m) =>
             m['is_active'] == true && ['owner', 'manager'].contains(m['role']))
@@ -1369,11 +1986,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         style: const TextStyle(
                             fontSize: 18, fontWeight: FontWeight.w700))),
                 IconButton(
-                    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content: Text('You are all caught up.'))),
-                    icon: const Icon(Icons.notifications_none,
-                        color: Color(0xFF64748B))),
+                    tooltip: 'Notifications',
+                    onPressed: _showNotifications,
+                    icon: Badge(
+                        isLabelVisible: notifications
+                            .any((item) => item['is_read'] != true),
+                        child: const Icon(Icons.notifications_none,
+                            color: Color(0xFF64748B)))),
                 IconButton(
                     onPressed: () {
                       setState(() {
@@ -1420,8 +2039,20 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 'revision'
                               ].contains(a['status'])).length}')),
                   const SizedBox(width: 6),
-                  Expanded(child: _metric('Accuracy', 'Not rated'))
+                  Expanded(child: _metric('Accuracy', accuracyLabel))
                 ]),
+                Card(
+                    color: Colors.white,
+                    child: ListTile(
+                        leading: const Icon(Icons.verified_outlined,
+                            color: primaryBlue),
+                        title: const Text('Worker quality rating'),
+                        subtitle: Text(
+                            '$reviewedTasks finalized reviews · $revisionCount revisions · $rejectionCount rejections'),
+                        trailing: Text(accuracyLabel,
+                            style: const TextStyle(
+                                color: primaryBlue,
+                                fontWeight: FontWeight.w800)))),
                 _sectionTitle('Recommended opportunities'),
                 if (openListings.isEmpty)
                   _emptyCard('No opportunities yet',
@@ -1492,7 +2123,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                             color: Colors.black87,
                                             fontSize: 13)),
                                   ],
-                                  if ((item?.requirements ?? '').isNotEmpty) ...[
+                                  if ((item?.requirements ?? '')
+                                      .isNotEmpty) ...[
                                     const SizedBox(height: 8),
                                     Text('Requirements: ${item!.requirements}',
                                         style: const TextStyle(
@@ -1534,8 +2166,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                   ...ownApplications.map((a) {
                     final item = findListing(a['listing']);
                     final task = ownAssignments.firstWhere(
-                        (assignment) =>
-                            assignment['listing'] == a['listing'],
+                        (assignment) => assignment['listing'] == a['listing'],
                         orElse: () => <String, dynamic>{});
                     return Card(
                         color: Colors.white,
@@ -1560,8 +2191,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                             onPressed: () => setState(() {
                                                   tab = 2;
                                                 }),
-                                            icon: const Icon(
-                                                Icons.open_in_new),
+                                            icon: const Icon(Icons.open_in_new),
                                             label: const Text('Open task')))
                                 ])));
                   }),
@@ -1632,6 +2262,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       'Talent',
                       'Applications',
                       'Submissions',
+                      'Returned work',
                       'Workforce',
                       'Finance',
                       'Messages',
@@ -1806,6 +2437,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                           (best['revision_number'] as int)
                                   ? current
                                   : best);
+                      final reviewBusy = reviewSubmitting.contains(a['id']);
                       return Card(
                           color: Colors.white,
                           child: Padding(
@@ -1829,17 +2461,139 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                     ],
                                     Row(children: [
                                       TextButton.icon(
-                                          onPressed: () => _review(
-                                              a['id'] as int, 'approve'),
-                                          icon: const Icon(Icons.check,
-                                              color: Colors.green),
-                                          label: const Text('Approve')),
+                                          onPressed: reviewBusy
+                                              ? null
+                                              : () => _review(
+                                                  a['id'] as int, 'approve'),
+                                          icon: reviewBusy
+                                              ? const SizedBox(
+                                                  width: 16,
+                                                  height: 16,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                          strokeWidth: 2))
+                                              : const Icon(Icons.check,
+                                                  color: Colors.green),
+                                          label: Text(reviewBusy
+                                              ? 'Saving review…'
+                                              : 'Approve')),
                                       TextButton.icon(
-                                          onPressed: () => _review(
-                                              a['id'] as int, 'revision'),
+                                          onPressed: reviewBusy
+                                              ? null
+                                              : () => _review(
+                                                  a['id'] as int, 'revision'),
                                           icon: const Icon(Icons.replay,
                                               color: primaryBlue),
-                                          label: const Text('Request revision'))
+                                          label:
+                                              const Text('Request revision')),
+                                      TextButton.icon(
+                                          onPressed: reviewBusy
+                                              ? null
+                                              : () => _review(
+                                                  a['id'] as int, 'reject'),
+                                          icon: const Icon(Icons.close,
+                                              color: Colors.red),
+                                          label: const Text('Reject'))
+                                    ])
+                                  ])));
+                    })
+                ] else if (employerSection == 'Returned work') ...[
+                  _sectionTitle('Returned work center'),
+                  if (returnedAssignments.isEmpty)
+                    _emptyCard('No returned assignments',
+                        'Assignments returned by workers will appear here for review and resolution.')
+                  else
+                    ...returnedAssignments.map((assignment) {
+                      final listing = findListing(assignment['listing']);
+                      final returnCase = Map<String, dynamic>.from(
+                          assignment['return_case'] as Map);
+                      final caseId = returnCase['id'] as int;
+                      final events = (returnCase['events'] as List? ?? const [])
+                          .cast<Map<String, dynamic>>();
+                      final applicants = employerApps
+                          .where((app) =>
+                              app['listing'] == assignment['listing'] &&
+                              app['worker'] != assignment['worker'] &&
+                              app['status'] == 'pending')
+                          .toList();
+                      return Card(
+                          color: Colors.white,
+                          child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(children: [
+                                      Expanded(
+                                          child: Text(
+                                              listing?.title ??
+                                                  'Assignment #${assignment['id']}',
+                                              style: const TextStyle(
+                                                  fontWeight:
+                                                      FontWeight.w700))),
+                                      Chip(
+                                          label: Text((returnCase['status']
+                                                      as String? ??
+                                                  'unresolved')
+                                              .replaceAll('_', ' ')))
+                                    ]),
+                                    Text('Worker #${assignment['worker']}'),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                        'Reason: ${returnCase['reason'] as String? ?? assignment['return_reason'] as String? ?? 'No reason supplied.'}'),
+                                    if (returnCase['employer_notes']
+                                            is String &&
+                                        (returnCase['employer_notes'] as String)
+                                            .isNotEmpty)
+                                      Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 6),
+                                          child: Text(
+                                              'Latest employer note: ${returnCase['employer_notes']}')),
+                                    if (events.isNotEmpty) ...[
+                                      const SizedBox(height: 8),
+                                      ExpansionTile(
+                                          tilePadding: EdgeInsets.zero,
+                                          title: const Text('Return history'),
+                                          children: events
+                                              .map((event) => ListTile(
+                                                  dense: true,
+                                                  title: Text((event['action']
+                                                              as String? ??
+                                                          'update')
+                                                      .replaceAll('_', ' ')),
+                                                  subtitle: Text(event['message']
+                                                          as String? ??
+                                                      ''),
+                                                  trailing:
+                                                      Text(event['created_at'] as String? ?? '',
+                                                          style: const TextStyle(
+                                                              fontSize: 9))))
+                                              .toList())
+                                    ],
+                                    Wrap(spacing: 4, runSpacing: 2, children: [
+                                      TextButton(
+                                          onPressed: () => _returnedWorkAction(
+                                              caseId, 'message', applicants),
+                                          child: const Text('Message worker')),
+                                      TextButton(
+                                          onPressed: () => _returnedWorkAction(
+                                              caseId, 'offer_back', applicants),
+                                          child: const Text('Offer back')),
+                                      TextButton(
+                                          onPressed: () => _returnedWorkAction(
+                                              caseId, 'resolve', applicants),
+                                          child: const Text('Resolve')),
+                                      if (applicants.isNotEmpty)
+                                        TextButton(
+                                            onPressed: () =>
+                                                _returnedWorkAction(caseId,
+                                                    'reassign', applicants),
+                                            child: const Text('Reassign')),
+                                      TextButton(
+                                          onPressed: () => _returnedWorkAction(
+                                              caseId, 'escalate', applicants),
+                                          child: const Text('Escalate')),
                                     ])
                                   ])));
                     })
@@ -2394,8 +3148,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
               selectedIndex: employerMode
                   ? math.max(
                       0,
-                      ['Overview', 'Projects', 'Applications', 'Finance', 'Settings']
-                          .indexOf(employerSection))
+                      [
+                        'Overview',
+                        'Projects',
+                        'Applications',
+                        'Returned work',
+                        'Finance',
+                        'Settings'
+                      ].indexOf(employerSection))
                   : tab - 1,
               onDestinationSelected: (value) {
                 var openSettings = false;
@@ -2404,6 +3164,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     'Overview',
                     'Projects',
                     'Applications',
+                    'Returned work',
                     'Finance',
                     'Settings'
                   ];
@@ -2432,6 +3193,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       NavigationDestination(
                           icon: Icon(Icons.description_outlined),
                           label: 'Applications'),
+                      NavigationDestination(
+                          icon: Icon(Icons.assignment_return_outlined),
+                          label: 'Returns'),
                       NavigationDestination(
                           icon: Icon(Icons.account_balance_wallet_outlined),
                           label: 'Finance'),

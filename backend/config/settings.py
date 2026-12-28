@@ -44,13 +44,14 @@ USE_TZ = True
 STATIC_URL = "static/"
 MEDIA_ROOT = Path(os.getenv("DWP_PRIVATE_MEDIA_ROOT", str(BASE_DIR / "private_media")))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+API_THROTTLING_ENABLED = os.getenv("DWP_ENABLE_API_THROTTLING", "0").strip().lower() in {"1", "true", "yes", "on"}
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["apps.administration.authentication.AdminAwareJWTAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticatedOrReadOnly"],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend", "rest_framework.filters.SearchFilter", "rest_framework.filters.OrderingFilter"],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination", "PAGE_SIZE": 20,
-    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.AnonRateThrottle", "rest_framework.throttling.UserRateThrottle"],
+    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.AnonRateThrottle", "rest_framework.throttling.UserRateThrottle"] if API_THROTTLING_ENABLED else [],
     "DEFAULT_THROTTLE_RATES": {"anon": "60/hour", "user": "1200/hour", "client_telemetry": "180/hour", "account_password": "10/hour", "admin_login": "12/hour"},
 }
 SPECTACULAR_SETTINGS = {"TITLE": "Digital Work Platform API", "VERSION": "1.0.0", "SERVE_INCLUDE_SCHEMA": False}

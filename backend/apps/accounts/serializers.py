@@ -3,7 +3,7 @@ import re
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from django.contrib.auth.password_validation import validate_password
-from .models import User
+from .models import InAppNotification, User
 
 DEFAULT_PREFERENCES = {
     "theme": "system",
@@ -114,4 +114,11 @@ class PasswordChangeSerializer(serializers.Serializer):
         except DjangoValidationError as error:
             raise serializers.ValidationError({"new_password": error.messages}) from error
         return attrs
+
+
+class InAppNotificationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InAppNotification
+        fields = ["id", "category", "title", "message", "source_key", "is_read", "read_at", "created_at"]
+        read_only_fields = fields
 

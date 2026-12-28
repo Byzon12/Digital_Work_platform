@@ -50,3 +50,30 @@ class AccountLoginEvent(models.Model):
     def delete(self, *args, **kwargs):
         raise ValueError("Account login history cannot be deleted.")
 
+
+class InAppNotification(models.Model):
+    class Category(models.TextChoices):
+        APPLICATIONS = "applications", "Applications"
+        ASSIGNMENTS = "assignments", "Assignments"
+        MESSAGES = "messages", "Messages"
+        PAYMENTS = "payments", "Payments"
+
+    recipient = models.ForeignKey(
+        "accounts.User", on_delete=models.CASCADE, related_name="in_app_notifications"
+    )
+    category = models.CharField(max_length=16, choices=Category.choices)
+    title = models.CharField(max_length=160)
+    message = models.TextField(max_length=2000)
+    source_key = models.CharField(max_length=120, blank=True)
+    is_read = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [models.Index(fields=["recipient", "is_read", "created_at"], name="notif_user_read_created")]
+        constraints = [models.UniqueConstraint(
+            fields=["recipient", "source_key"], condition=~models.Q(source_key=""),
+            name="unique_notification_source_per_user",
+        )]
+

@@ -1,4 +1,6 @@
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.db.models import Sum
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.utils import timezone
@@ -6,6 +8,7 @@ from rest_framework.test import APIClient, APITestCase
 from datetime import timedelta
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from decimal import Decimal
 
 from apps.marketplace.models import Category
 
@@ -97,7 +100,18 @@ class EmployerWorkerLifecycleTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         application_id = response.data["id"]
 
+        response = self.client.get("/api/v1/notifications/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(
+            any(item["title"] == "Application submitted" for item in response.data["results"])
+        )
+
         self._auth(self.employer)
+        response = self.client.get("/api/v1/notifications/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(
+            any(item["title"] == "New worker application" for item in response.data["results"])
+        )
         response = self.client.post(
             f"/api/v1/applications/{application_id}/decision/",
             {"decision": "accepted"},
@@ -223,16 +237,29 @@ class EmployerWorkerLifecycleTests(APITestCase):
         self.assertEqual(b"".join(response.streaming_content), b"Verified task deliverable.")
         response = self.client.post(
             f"/api/v1/assignments/{assignment_id}/review/",
-            {"decision": "approve", "note": "Accepted."},
+            {"decision": "approve", "classification": "no_errors", "quality_score": 100,
+             "feedback": "Accepted without errors."},
             format="json",
         )
         self.assertEqual(response.status_code, 202, response.data)
         self.assertEqual(response.data["assignment"]["status"], "approved")
         self.assertTrue(response.data["payout_started"])
+        self.assertEqual(response.data["review"]["quality_score"], 100)
+        self.assertEqual(response.data["review"]["classification"], "no_errors")
         self.assertEqual(response.data["assignment"]["payment_status"], "paid")
         self.assertEqual(response.data["split"], {"worker_percent": 75, "platform_percent": 25})
+        duplicate = self.client.post(
+            f"/api/v1/assignments/{assignment_id}/review/",
+            {"decision": "approve", "classification": "no_errors", "quality_score": 100,
+             "feedback": "Duplicate review attempt."}, format="json",
+        )
+        self.assertEqual(duplicate.status_code, 409, duplicate.data)
 
         self._auth(self.worker)
+        performance = self.client.get("/api/v1/workers/me/performance/")
+        self.assertEqual(performance.status_code, 200, performance.data)
+        self.assertEqual(performance.data["quality_rating"], 100)
+        self.assertEqual(performance.data["reviewed_tasks"], 1)
         response = self.client.get("/api/v1/assignments/")
         self.assertEqual(response.data["results"][0]["payment_status"], "paid")
         response = self.client.post(
@@ -376,6 +403,11 @@ class TaskingAuthorizationAndReturnTests(APITestCase):
             {"decision": "accept"}, format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
+        response = self.client.patch(
+            f"/api/v1/assignments/{self.assignment.id}/tasking/draft/",
+            {"draft": {"response": "Completed the first section before returning."}}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
         reason = "The instructions need clarification before I can continue."
         response = self.client.post(
             f"/api/v1/assignments/{self.assignment.id}/tasking/return/",
@@ -392,3 +424,566 @@ class TaskingAuthorizationAndReturnTests(APITestCase):
         response = self.client.get("/api/v1/assignments/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["results"][0]["return_reason"], reason)
+
+        case = self.assignment.return_case
+        response = self.client.get("/api/v1/returned-work/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["results"][0]["id"], case.id)
+        self.assertEqual(response.data["results"][0]["reason"], reason)
+        self.assertEqual(response.data["results"][0]["saved_progress"]["response"], "Completed the first section before returning.")
+        response = self.client.get("/api/v1/notifications/")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(any("returned an assignment" in item["title"].lower() for item in response.data["results"]))
+
+        self.client.force_authenticate(self.other_worker)
+        response = self.client.post(
+            f"/api/v1/returned-work/{case.id}/action/",
+            {"action": "resolve", "message": "Not authorized."}, format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(self.employer)
+        response = self.client.post(
+            f"/api/v1/returned-work/{case.id}/action/",
+            {"action": "message", "message": "I replaced the inaccessible file."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.client.force_authenticate(self.worker)
+        notifications = self.client.get("/api/v1/notifications/")
+        self.assertEqual(notifications.status_code, 200)
+        self.assertTrue(any(item["title"] == "Employer sent a return-case message" for item in notifications.data["results"]))
+        unread = next(item for item in notifications.data["results"] if not item["is_read"])
+        self.client.force_authenticate(self.other_worker)
+        blocked = self.client.post(f"/api/v1/notifications/{unread['id']}/read/", {}, format="json")
+        self.assertEqual(blocked.status_code, 404)
+        self.client.force_authenticate(self.worker)
+        marked = self.client.post(f"/api/v1/notifications/{unread['id']}/read/", {}, format="json")
+        self.assertEqual(marked.status_code, 200, marked.data)
+        self.assertTrue(marked.data["is_read"])
+        self.client.force_authenticate(self.employer)
+        response = self.client.post(
+            f"/api/v1/returned-work/{case.id}/action/",
+            {"action": "offer_back", "message": "The issue is resolved; please continue if you are available."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["case"]["status"], "offered")
+
+        self.client.force_authenticate(self.worker)
+        response = self.client.post(
+            f"/api/v1/returned-work/{case.id}/respond/",
+            {"decision": "accept", "message": "I can resume now."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assignment.refresh_from_db()
+        self.assertEqual(self.assignment.status, Assignment.Status.ACTIVE)
+        self.assertEqual(self.assignment.tasking.consent_status, "pending")
+        self.assertEqual(response.data["case"]["status"], "resolved")
+
+    def test_returned_work_reassignment_requires_funded_escrow_and_pending_eligible_worker(self):
+        from apps.finance.models import ListingEscrow
+        from apps.work.models import Application, Assignment, ReturnedWorkCase
+        self.client.force_authenticate(self.worker)
+        response = self.client.post(
+            f"/api/v1/assignments/{self.assignment.id}/tasking/consent/",
+            {"decision": "accept"}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        response = self.client.post(
+            f"/api/v1/assignments/{self.assignment.id}/tasking/return/",
+            {"reason": "I cannot complete this assignment due to an access problem."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        case = ReturnedWorkCase.objects.get(assignment=self.assignment)
+        application = Application.objects.create(
+            listing=self.listing, worker=self.other_worker, proposal="I can take over the work.",
+        )
+        self.client.force_authenticate(self.employer)
+        response = self.client.post(
+            f"/api/v1/returned-work/{case.id}/action/",
+            {"action": "reassign", "message": "Assigning the remaining work to this applicant.", "application_id": application.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 409, response.data)
+        ListingEscrow.objects.create(
+            listing=self.listing, amount_minor=self.listing.compensation_minor, currency="KES",
+            payment_mode=ListingEscrow.PaymentMode.MOCK, status=ListingEscrow.Status.HELD,
+        )
+        response = self.client.post(
+            f"/api/v1/returned-work/{case.id}/action/",
+            {"action": "reassign", "message": "Assigning the remaining work to this applicant.", "application_id": application.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["case"]["status"], "reassigned")
+        replacement = Assignment.objects.get(application=application)
+        self.assertEqual(replacement.worker_id, self.other_worker.id)
+        self.assertEqual(replacement.terms_snapshot["title"], self.listing.title)
+
+
+@override_settings(DEBUG=True)
+class QualityReviewRulesTests(APITestCase):
+    def test_standardized_scores_and_ranges(self):
+        from apps.work.quality import quality_score
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        expected = {"no_errors": 100, "minor": 75, "simple": 65, "moderate": 40}
+        for classification, score in expected.items():
+            with self.subTest(classification=classification):
+                self.assertEqual(quality_score(classification), score)
+        self.assertEqual(quality_score("human_error", 90), 90)
+        self.assertEqual(quality_score("human_error", 99), 99)
+        self.assertEqual(quality_score("major", 0), 0)
+        self.assertEqual(quality_score("major", 19), 19)
+        for classification, score in (("human_error", 89), ("human_error", 100), ("major", 20), ("major", -1), ("minor", 74)):
+            with self.subTest(classification=classification, score=score), self.assertRaises(DRFValidationError):
+                quality_score(classification, score)
+
+
+@override_settings(DEBUG=True)
+class QualityReviewPaymentIntegrationTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.worker = User.objects.create_user(
+            username="quality_worker", email="quality-worker@example.test",
+            password="Secure-test-pass-2026!", account_type="worker",
+        )
+        self.employer = User.objects.create_user(
+            username="quality_employer", email="quality-employer@example.test",
+            password="Secure-test-pass-2026!", account_type="employer",
+        )
+        self.other_employer = User.objects.create_user(
+            username="quality_other_employer", email="quality-other-employer@example.test",
+            password="Secure-test-pass-2026!", account_type="employer",
+        )
+        from apps.finance.models import ListingEscrow
+        from apps.marketplace.models import WorkListing
+        from apps.organizations.models import Membership, Organization
+        from apps.work.models import Assignment, Submission, TaskingWorkspace
+        from apps.work.terms import snapshot_listing_terms
+
+        self.organization = Organization.objects.create(
+            name="Quality Review Studio", slug="quality-review-studio", created_by=self.employer,
+        )
+        Membership.objects.create(organization=self.organization, user=self.employer, role=Membership.Role.OWNER)
+        self.category = Category.objects.create(name="Quality Review", slug="quality-review")
+        self.listing = WorkListing.objects.create(
+            organization=self.organization, created_by=self.employer, category=self.category,
+            title="Review labeled feedback", description="Label customer comments accurately.",
+            requirements="Use the approved labels.", task_guidelines="Check every record before submission.",
+            compensation_minor=15000, per_worker_budget_minor=10000,
+            performance_bonus_budget_minor=5000, required_workers=1, currency="KES",
+            status=WorkListing.Status.CLOSED,
+        )
+        self.escrow = ListingEscrow.objects.create(
+            listing=self.listing, amount_minor=15000, currency="KES",
+            payment_mode=ListingEscrow.PaymentMode.MOCK, status=ListingEscrow.Status.HELD,
+        )
+        self.assignment = Assignment.objects.create(
+            listing=self.listing, worker=self.worker, assigned_by=self.employer,
+            status=Assignment.Status.SUBMITTED, terms_snapshot=snapshot_listing_terms(self.listing),
+        )
+        TaskingWorkspace.objects.create(assignment=self.assignment, consent_status="accepted", active_time_seconds=3600)
+        self.submission = Submission.objects.create(
+            assignment=self.assignment, worker=self.worker, message="All 500 records labeled and checked.",
+        )
+
+    def test_review_scores_once_pays_base_and_optional_bonus_separately(self):
+        from apps.finance.models import LedgerTransaction, PerformanceBonusPayment
+        from apps.work.models import SubmissionReview
+        self.client.force_authenticate(self.other_employer)
+        response = self.client.post(
+            f"/api/v1/assignments/{self.assignment.id}/review/",
+            {"decision": "approve", "classification": "no_errors", "quality_score": 100, "feedback": "Excellent work."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(self.employer)
+        with patch.dict("os.environ", {"DWP_PAYMENT_MODE": "mock"}):
+            response = self.client.post(
+                f"/api/v1/assignments/{self.assignment.id}/review/",
+                {"decision": "approve", "classification": "no_errors", "quality_score": 100,
+                 "feedback": "Accurate and complete.", "bonus_amount_minor": 5000},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(response.data["review"]["quality_score"], 100)
+        self.assertTrue(response.data["payout_started"])
+        self.assertTrue(response.data["bonus_started"], response.data)
+        self.assignment.refresh_from_db()
+        self.assertEqual(self.assignment.payout_amount_minor, 10000)
+        self.assertEqual(self.assignment.worker_amount_minor, 7500)
+        payment = PerformanceBonusPayment.objects.get(assignment=self.assignment)
+        self.assertEqual(payment.status, PerformanceBonusPayment.Status.PAID)
+        self.assertEqual(payment.worker_amount_minor, 5000)
+        self.assertEqual(LedgerTransaction.objects.filter(kind=LedgerTransaction.Kind.PERFORMANCE_BONUS).count(), 1)
+
+        self.client.force_authenticate(self.worker)
+        notifications = self.client.get("/api/v1/notifications/")
+        self.assertEqual(notifications.status_code, 200)
+        self.assertTrue(any(item["title"] == "Work approved" for item in notifications.data["results"]))
+        self.assertTrue(any(item["title"] == "Performance bonus initiated" for item in notifications.data["results"]))
+        response = self.client.get("/api/v1/workers/me/performance/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["quality_rating"], 100)
+        self.assertEqual(response.data["bonuses_earned_minor"], 5000)
+
+        self.client.force_authenticate(self.employer)
+        response = self.client.post(
+            f"/api/v1/assignments/{self.assignment.id}/review/",
+            {"decision": "approve", "classification": "no_errors", "quality_score": 100,
+             "feedback": "Duplicate request.", "bonus_amount_minor": 5000}, format="json",
+        )
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(PerformanceBonusPayment.objects.filter(assignment=self.assignment).count(), 1)
+        review = SubmissionReview.objects.get(assignment=self.assignment)
+        review.quality_score = 99
+        with self.assertRaises(ValidationError):
+            review.save()
+
+    def test_approved_lower_quality_rating_does_not_reduce_agreed_payment(self):
+        self.client.force_authenticate(self.employer)
+        with patch.dict("os.environ", {"DWP_PAYMENT_MODE": "mock"}):
+            response = self.client.post(
+                f"/api/v1/assignments/{self.assignment.id}/review/",
+                {"decision": "approve", "classification": "simple", "quality_score": 65,
+                 "feedback": "A few clear mistakes remain, but this is usable."}, format="json",
+            )
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(response.data["review"]["quality_score"], 65)
+        self.assignment.refresh_from_db()
+        self.assertEqual(self.assignment.payout_amount_minor, 10000)
+
+    def test_revision_history_is_kept_and_only_final_score_counts(self):
+        from apps.work.models import SubmissionReview
+        self.client.force_authenticate(self.employer)
+        response = self.client.post(
+            f"/api/v1/assignments/{self.assignment.id}/review/",
+            {"decision": "revision", "classification": "human_error", "quality_score": 94,
+             "feedback": "Please correct the two mislabeled records."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["assignment"]["status"], "revision")
+        self.assertEqual(response.data["assignment"]["payment_status"], "not_due")
+
+        self.client.force_authenticate(self.worker)
+        response = self.client.post(
+            "/api/v1/submissions/",
+            {"assignment": self.assignment.id, "message": "Corrected the two labels and rechecked the batch."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        latest_id = response.data["id"]
+        self.client.force_authenticate(self.employer)
+        notifications = self.client.get("/api/v1/notifications/")
+        self.assertTrue(any(item["title"] == "Work is ready for review" for item in notifications.data["results"]))
+        with patch.dict("os.environ", {"DWP_PAYMENT_MODE": "mock"}):
+            response = self.client.post(
+                f"/api/v1/assignments/{self.assignment.id}/review/",
+                {"submission_id": latest_id, "decision": "approve", "classification": "minor",
+                 "quality_score": 75, "feedback": "Accepted with a few minor errors."}, format="json",
+            )
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(SubmissionReview.objects.filter(assignment=self.assignment).count(), 2)
+        self.client.force_authenticate(self.worker)
+        performance = self.client.get("/api/v1/workers/me/performance/")
+        self.assertEqual(performance.data["quality_rating"], 75)
+        self.assertEqual(performance.data["reviewed_tasks"], 1)
+        self.assertEqual(performance.data["revision_count"], 1)
+
+    def test_rejection_is_recorded_without_creating_a_payout(self):
+        from apps.work.models import Assignment
+        self.client.force_authenticate(self.employer)
+        response = self.client.post(
+            f"/api/v1/assignments/{self.assignment.id}/review/",
+            {"decision": "reject", "classification": "major", "quality_score": 19,
+             "feedback": "The submitted labels do not meet the task objective."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["assignment"]["status"], Assignment.Status.REJECTED)
+        self.assertEqual(response.data["assignment"]["payment_status"], Assignment.PaymentStatus.NOT_DUE)
+        self.assertEqual(response.data["review"]["quality_score"], 19)
+
+
+@override_settings(DEBUG=True)
+class WorkPaymentTermsTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.employer = User.objects.create_user(username="terms_employer", email="terms-employer@example.test", password="Secure-test-pass-2026!", account_type="employer")
+        self.worker = User.objects.create_user(username="terms_worker", email="terms-worker@example.test", password="Secure-test-pass-2026!", account_type="worker")
+        from apps.organizations.models import Membership, Organization
+        self.organization = Organization.objects.create(name="Terms Organization", slug="terms-organization", created_by=self.employer)
+        Membership.objects.create(organization=self.organization, user=self.employer, role=Membership.Role.OWNER)
+        self.category = Category.objects.create(name="Terms Category", slug="terms-category")
+
+    def listing_payload(self, payment_model, tracking_method, allow_copy=True, allow_paste=True):
+        payload = {
+            "organization": self.organization.id, "category": self.category.id,
+            "title": f"{payment_model} {tracking_method} work", "description": "Complete the agreed digital work.",
+            "requirements": "Follow the quality requirements.", "task_guidelines": "Use the provided instructions.",
+            "payment_model": payment_model, "currency": "KES", "access_mode": "application",
+            "work_mode": "remote", "estimated_duration_hours": "3.00", "max_payable_hours": "8.00",
+            "tracking_method": tracking_method, "allow_copy": allow_copy, "allow_paste": allow_paste,
+        }
+        if payment_model == "hourly":
+            payload["hourly_rate_minor"] = 50000
+        else:
+            payload["compensation_minor"] = 250000
+        return payload
+
+    def test_four_payment_and_tracking_combinations_persist_terms_and_budget(self):
+        self.client.force_authenticate(self.employer)
+        for payment_model in ("hourly", "fixed"):
+            for tracking_method in ("active_time", "agreed_duration"):
+                with self.subTest(payment_model=payment_model, tracking_method=tracking_method):
+                    response = self.client.post(
+                        "/api/v1/listings/",
+                        self.listing_payload(payment_model, tracking_method, allow_copy=False, allow_paste=True),
+                        format="json",
+                    )
+                    self.assertEqual(response.status_code, 201, response.data)
+                    expected_budget = 400000 if payment_model == "hourly" else 250000
+                    self.assertEqual(response.data["compensation_minor"], expected_budget)
+                    self.assertEqual(response.data["payment_model"], payment_model)
+                    self.assertEqual(response.data["tracking_method"], tracking_method)
+                    self.assertFalse(response.data["allow_copy"])
+                    self.assertTrue(response.data["allow_paste"])
+
+    def test_worker_cannot_configure_or_create_employer_work(self):
+        self.client.force_authenticate(self.worker)
+        response = self.client.post(
+            "/api/v1/listings/", self.listing_payload("hourly", "active_time"), format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_acceptance_freezes_terms_and_mock_settlement_is_capped_and_idempotent(self):
+        from apps.finance.models import LedgerEntry, ListingEscrow
+        from apps.finance.services import _settlement_amounts, begin_worker_payout, record_funding
+        from apps.marketplace.models import WorkListing
+        from apps.organizations.models import Membership
+        from apps.work.models import Application, Assignment, TaskingWorkspace
+        from apps.work.terms import snapshot_listing_terms
+
+        expected = {
+            ("hourly", "active_time"): (100000, 25000, 75000),
+            ("hourly", "agreed_duration"): (150000, 37500, 112500),
+            ("fixed", "active_time"): (250000, 62500, 187500),
+            ("fixed", "agreed_duration"): (250000, 62500, 187500),
+        }
+        for payment_model, tracking_method in expected:
+            listing = WorkListing.objects.create(
+                organization=self.organization, created_by=self.employer, category=self.category,
+                title=f"{payment_model}-{tracking_method}", description="Task", task_guidelines="Guidelines",
+                payment_model=payment_model, hourly_rate_minor=50000 if payment_model == "hourly" else None,
+                compensation_minor=400000 if payment_model == "hourly" else 250000,
+                estimated_duration_hours=Decimal("3.00"), max_payable_hours=Decimal("8.00"),
+                tracking_method=tracking_method, allow_copy=False, allow_paste=True, currency="KES",
+                status=WorkListing.Status.OPEN,
+            )
+            escrow = ListingEscrow.objects.create(
+                listing=listing, amount_minor=listing.compensation_minor, currency="KES",
+                payment_mode=ListingEscrow.PaymentMode.MOCK, status=ListingEscrow.Status.HELD,
+            )
+            assignment = Assignment.objects.create(
+                listing=listing, worker=self.worker, assigned_by=self.employer,
+                terms_snapshot=snapshot_listing_terms(listing), status=Assignment.Status.APPROVED,
+            )
+            TaskingWorkspace.objects.create(assignment=assignment, active_time_seconds=7200)
+            self.assertEqual(_settlement_amounts(assignment, escrow), expected[(payment_model, tracking_method)])
+            if payment_model == "hourly" and tracking_method == "active_time":
+                TaskingWorkspace.objects.filter(assignment=assignment).update(active_time_seconds=72000)
+                self.assertEqual(_settlement_amounts(assignment, escrow), (400000, 100000, 300000))
+                assignment.terms_snapshot["task_guidelines"] = "Changed after acceptance"
+                with self.assertRaises(ValidationError):
+                    assignment.save(update_fields=["terms_snapshot"])
+                assignment.refresh_from_db()
+                self.assertEqual(assignment.terms_snapshot["task_guidelines"], "Guidelines")
+
+        # Exercise the real accepted-application path and pay the worker once.
+        listing = WorkListing.objects.create(
+            organization=self.organization, created_by=self.employer, category=self.category,
+            title="Accepted hourly assignment", description="Task", task_guidelines="Do the work.",
+            payment_model="hourly", hourly_rate_minor=50000, compensation_minor=400000,
+            estimated_duration_hours=Decimal("3.00"), max_payable_hours=Decimal("8.00"),
+            tracking_method="active_time", allow_copy=False, allow_paste=True,
+            currency="KES", status=WorkListing.Status.OPEN,
+        )
+        escrow = ListingEscrow.objects.create(
+            listing=listing, amount_minor=400000, currency="KES", payment_mode=ListingEscrow.PaymentMode.MOCK,
+            status=ListingEscrow.Status.HELD,
+        )
+        record_funding(escrow, "MOCK-TERMS-FUND", is_mock=True)
+        application = Application.objects.create(listing=listing, worker=self.worker, proposal="Ready to start")
+        self.client.force_authenticate(self.employer)
+        response = self.client.post(f"/api/v1/applications/{application.id}/decision/", {"decision": "accepted"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        assignment = Assignment.objects.get(application=application)
+        self.assertEqual(assignment.terms_snapshot["task_guidelines"], "Do the work.")
+        self.assertEqual(assignment.terms_snapshot["allow_copy"], False)
+        TaskingWorkspace.objects.create(assignment=assignment, active_time_seconds=7200)
+        self.client.force_authenticate(self.worker)
+        tasking = self.client.get(f"/api/v1/assignments/{assignment.id}/tasking/")
+        self.assertEqual(tasking.status_code, 200, tasking.data)
+        self.assertEqual(tasking.data["listing"]["payment_model"], "hourly")
+        self.assertFalse(tasking.data["listing"]["allow_copy"])
+        self.assertTrue(tasking.data["listing"]["allow_paste"])
+        self.assertEqual(tasking.data["listing"]["task_guidelines"], "Do the work.")
+        consent = self.client.post(f"/api/v1/assignments/{assignment.id}/tasking/consent/", {"decision": "accept"}, format="json")
+        self.assertEqual(consent.status_code, 200, consent.data)
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.terms_snapshot["allow_copy"], False)
+        self.assertEqual(assignment.terms_snapshot["task_guidelines"], "Do the work.")
+        with patch("apps.finance.daraja.payment_mode", return_value="mock"):
+            first = begin_worker_payout(assignment)
+            second = begin_worker_payout(assignment)
+        self.assertTrue(first[0], first[1])
+        self.assertTrue(second[0], second[1])
+        escrow.refresh_from_db()
+        assignment.refresh_from_db()
+        self.assertEqual(escrow.status, ListingEscrow.Status.PAID)
+        self.assertEqual(escrow.amount_minor, 400000)
+        self.assertEqual(escrow.worker_amount_minor, 75000)
+        self.assertEqual(escrow.platform_fee_minor, 25000)
+        self.assertEqual(assignment.payment_status, Assignment.PaymentStatus.PAID)
+        self.assertEqual(LedgerEntry.objects.filter(transaction__reference=f"DWP-WORK-{escrow.pk}").count(), 2)
+        self.assertEqual(LedgerEntry.objects.filter(transaction__reference=f"DWP-FEE-{escrow.pk}").count(), 2)
+        self.assertTrue(LedgerEntry.objects.filter(transaction__reference=f"DWP-WORK-{escrow.pk}", account__user=self.worker, credit_minor=75000).exists())
+        org_account = LedgerEntry.objects.filter(account__organization=self.organization).first().account
+        org_totals = org_account.entries.aggregate(debits=Sum("debit_minor"), credits=Sum("credit_minor"))
+        self.assertEqual(org_totals["credits"] - org_totals["debits"], 300000)
+
+
+@override_settings(DEBUG=True)
+class ApplicantCapacityAndDeviceEligibilityTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.employer = User.objects.create_user(username="capacity_employer", email="capacity-employer@example.test", password="Secure-test-pass-2026!", account_type="employer")
+        self.workers = [
+            User.objects.create_user(username=f"capacity_worker_{index}", email=f"capacity-worker-{index}@example.test", password="Secure-test-pass-2026!", account_type="worker")
+            for index in range(1, 5)
+        ]
+        from apps.organizations.models import Membership, Organization
+        self.organization = Organization.objects.create(name="Capacity Organization", slug="capacity-organization", created_by=self.employer)
+        Membership.objects.create(organization=self.organization, user=self.employer, role=Membership.Role.OWNER)
+        self.category = Category.objects.create(name="Capacity category", slug="capacity-category")
+
+    def test_posting_funds_a_per_worker_budget_for_required_headcount(self):
+        self.client.force_authenticate(self.employer)
+        response = self.client.post("/api/v1/listings/", {
+            "organization": self.organization.id,
+            "category": self.category.id,
+            "title": "Two-worker review project",
+            "description": "Review work items.",
+            "payment_model": "fixed",
+            "compensation_minor": 50000,
+            "currency": "KES",
+            "required_workers": 2,
+            "max_applicants": 8,
+            "device_requirements": {"mandatory": ["webcam"], "alternatives": [["desktop", "laptop"]], "optional": []},
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["per_worker_budget_minor"], 50000)
+        self.assertEqual(response.data["compensation_minor"], 100000)
+        self.assertEqual(response.data["required_workers"], 2)
+        self.assertEqual(response.data["max_applicants"], 8)
+        self.assertEqual(response.data["device_requirements"]["alternatives"], [["desktop", "laptop"]])
+
+    def test_capacity_closes_discovery_reopens_when_increased_and_allows_required_headcount(self):
+        from apps.finance.models import ListingEscrow
+        from apps.marketplace.models import WorkListing
+        from apps.work.models import Application, Assignment
+
+        listing = WorkListing.objects.create(
+            organization=self.organization, created_by=self.employer, category=self.category,
+            title="Two worker task", description="Complete the review.", requirements="Careful review.",
+            compensation_minor=100000, per_worker_budget_minor=50000, payment_model="fixed",
+            estimated_duration_hours=Decimal("2"), max_payable_hours=Decimal("4"),
+            currency="KES", access_mode="application", status=WorkListing.Status.OPEN,
+            max_applicants=2, required_workers=2,
+            device_requirements={"mandatory": ["webcam"], "alternatives": [["desktop", "laptop"]], "optional": []},
+        )
+        escrow = ListingEscrow.objects.create(
+            listing=listing, amount_minor=100000, currency="KES", payment_mode=ListingEscrow.PaymentMode.MOCK,
+            status=ListingEscrow.Status.HELD,
+        )
+        from apps.finance.services import record_funding, begin_worker_payout
+        record_funding(escrow, "MOCK-CAPACITY-FUND", is_mock=True)
+
+        # Missing mandatory equipment and incomplete alternative groups are rejected.
+        self.client.force_authenticate(self.workers[0])
+        response = self.client.post("/api/v1/applications/", {"listing": listing.pk, "available_devices": ["laptop"]}, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        response = self.client.post("/api/v1/applications/", {"listing": listing.pk, "available_devices": ["webcam", "tablet"]}, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        response = self.client.post("/api/v1/applications/", {"listing": listing.pk, "available_devices": ["webcam", "laptop"]}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        first_application_id = response.data["id"]
+        duplicate = self.client.post("/api/v1/applications/", {"listing": listing.pk, "available_devices": ["webcam", "laptop"]}, format="json")
+        self.assertEqual(duplicate.status_code, 400, duplicate.data)
+        self.assertEqual(Application.objects.filter(listing=listing).count(), 1)
+
+        self.client.force_authenticate(self.workers[1])
+        response = self.client.post("/api/v1/applications/", {"listing": listing.pk, "available_devices": ["webcam", "desktop"]}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        second_application_id = response.data["id"]
+        listing.refresh_from_db()
+        self.assertEqual(listing.status, WorkListing.Status.CLOSED)
+        self.assertEqual(listing.close_reason, WorkListing.CloseReason.CAPACITY)
+        self.assertEqual(listing.applications.count(), 2)
+
+        self.client.force_authenticate(self.workers[2])
+        response = self.client.get("/api/v1/listings/")
+        self.assertFalse(any(item["id"] == listing.pk for item in response.data["results"]))
+        response = self.client.post("/api/v1/applications/", {"listing": listing.pk, "available_devices": ["webcam", "laptop"]}, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Application.objects.filter(listing=listing).count(), 2)
+
+        self.client.force_authenticate(self.employer)
+        response = self.client.patch(f"/api/v1/listings/{listing.pk}/", {"max_applicants": 3}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], WorkListing.Status.OPEN)
+        self.assertEqual(response.data["remaining_applicant_slots"], 1)
+
+        self.client.force_authenticate(self.workers[2])
+        response = self.client.post("/api/v1/applications/", {"listing": listing.pk, "available_devices": ["webcam", "laptop"]}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        listing.refresh_from_db()
+        self.assertEqual(listing.close_reason, WorkListing.CloseReason.CAPACITY)
+
+        self.client.force_authenticate(self.employer)
+        for application_id in (first_application_id, second_application_id):
+            accepted = self.client.post(f"/api/v1/applications/{application_id}/decision/", {"decision": "accepted"}, format="json")
+            self.assertEqual(accepted.status_code, 200, accepted.data)
+        listing.refresh_from_db()
+        self.assertEqual(listing.status, WorkListing.Status.CLOSED)
+        self.assertEqual(listing.close_reason, WorkListing.CloseReason.HEADCOUNT)
+        assignments = list(Assignment.objects.filter(listing=listing).order_by("pk"))
+        self.assertEqual(len(assignments), 2)
+        self.assertEqual(assignments[0].terms_snapshot["worker_devices"], ["webcam", "laptop"])
+        self.assertEqual(assignments[0].terms_snapshot["device_requirements"]["alternatives"], [["desktop", "laptop"]])
+
+        with patch("apps.finance.daraja.payment_mode", return_value="mock"):
+            for assignment in assignments:
+                result = begin_worker_payout(assignment)
+                self.assertTrue(result[0], result[1])
+        escrow.refresh_from_db()
+        self.assertEqual(escrow.status, ListingEscrow.Status.PAID)
+        self.assertEqual(escrow.platform_fee_minor, 25000)
+        self.assertEqual(escrow.worker_amount_minor, 75000)
+        self.assertEqual(Assignment.objects.filter(listing=listing, payment_status=Assignment.PaymentStatus.PAID).count(), 2)
+
+    def test_capacity_must_cover_required_workers_and_alternative_groups_need_two_devices(self):
+        self.client.force_authenticate(self.employer)
+        response = self.client.post("/api/v1/listings/", {
+            "organization": self.organization.id, "category": self.category.id,
+            "title": "Invalid capacity", "description": "A task.", "payment_model": "fixed",
+            "compensation_minor": 50000, "currency": "KES", "required_workers": 3,
+            "max_applicants": 2, "device_requirements": {"mandatory": [], "alternatives": [["laptop"]], "optional": []},
+        }, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        response = self.client.post("/api/v1/listings/", {
+            "organization": self.organization.id, "category": self.category.id,
+            "title": "Invalid alternative", "description": "A task.", "payment_model": "fixed",
+            "compensation_minor": 50000, "currency": "KES", "required_workers": 1,
+            "max_applicants": 3, "device_requirements": {"mandatory": [], "alternatives": [["laptop"]], "optional": []},
+        }, format="json")
+        self.assertEqual(response.status_code, 400, response.data)

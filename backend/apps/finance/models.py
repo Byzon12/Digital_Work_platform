@@ -81,6 +81,7 @@ class LedgerTransaction(models.Model):
         DEPOSIT = "deposit", "Deposit"
         WORK_PAYMENT = "work_payment", "Work payment"
         PLATFORM_FEE = "platform_fee", "Platform fee"
+        PERFORMANCE_BONUS = "performance_bonus", "Performance bonus"
         WITHDRAWAL = "withdrawal", "Withdrawal"
         REFUND = "refund", "Refund"
         ADJUSTMENT = "adjustment", "Adjustment"
@@ -117,3 +118,26 @@ class LedgerEntry(models.Model):
         super().save(*args, **kwargs)
     def delete(self, *args, **kwargs):
         raise ValidationError("Ledger entries cannot be deleted.")
+
+
+class PerformanceBonusPayment(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Processing"
+        PAID = "paid", "Paid"
+        FAILED = "failed", "Failed"
+        REVIEW_REQUIRED = "review_required", "Needs reconciliation"
+
+    review = models.OneToOneField("work.SubmissionReview", on_delete=models.PROTECT, related_name="bonus_payment")
+    assignment = models.OneToOneField("work.Assignment", on_delete=models.PROTECT, related_name="bonus_payment")
+    gross_amount_minor = models.PositiveBigIntegerField()
+    platform_fee_minor = models.PositiveBigIntegerField(default=0)
+    worker_amount_minor = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    payment_reference = models.CharField(max_length=160, blank=True)
+    request_reference = models.CharField(max_length=160, unique=True)
+    conversation_id = models.CharField(max_length=100, unique=True, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]

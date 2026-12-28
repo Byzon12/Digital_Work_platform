@@ -1,13 +1,16 @@
 from django.contrib.auth.views import PasswordResetConfirmView
+from django.conf import settings
 from django.urls import reverse_lazy
 from django.views.generic import TemplateView
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
-from .serializers import RegistrationSerializer, UserSerializer
+from .serializers import InAppNotificationSerializer, RegistrationSerializer, UserSerializer
 from .serializers import PasswordChangeSerializer
 from .session_security import revoke_all_user_sessions
+from .models import InAppNotification
+from django.utils import timezone
 
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegistrationSerializer
@@ -22,7 +25,7 @@ class MeView(generics.RetrieveUpdateAPIView):
 
 class PasswordChangeView(APIView):
     permission_classes = [permissions.IsAuthenticated]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedRateThrottle] if settings.API_THROTTLING_ENABLED else []
     throttle_scope = "account_password"
 
     def post(self, request):
@@ -32,6 +35,28 @@ class PasswordChangeView(APIView):
         request.user.save(update_fields=["password"])
         revoke_all_user_sessions(request.user)
         return Response({"detail": "Password changed. Sign in again on your devices."}, status=status.HTTP_200_OK)
+
+
+class NotificationListView(generics.ListAPIView):
+    serializer_class = InAppNotificationSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return InAppNotification.objects.filter(recipient=self.request.user)
+
+
+class NotificationReadView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, pk):
+        notification = InAppNotification.objects.filter(recipient=request.user, pk=pk).first()
+        if notification is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        if not notification.is_read:
+            notification.is_read = True
+            notification.read_at = timezone.now()
+            notification.save(update_fields=["is_read", "read_at"])
+        return Response(InAppNotificationSerializer(notification).data)
 
 
 class DWPPasswordResetConfirmView(PasswordResetConfirmView):

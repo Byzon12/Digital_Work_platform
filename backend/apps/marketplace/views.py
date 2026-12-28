@@ -1,5 +1,5 @@
 from rest_framework import generics, permissions
-from django.db.models import Q
+from django.db.models import Q, Count
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from apps.organizations.models import Membership
@@ -23,17 +23,17 @@ class ListingListCreateView(generics.ListCreateAPIView):
     def get_permissions(self):
         return [permissions.AllowAny()] if self.request.method == "GET" else [permissions.IsAuthenticated(), EmployerWritesOnly()]
     def get_queryset(self):
-        qs = WorkListing.objects.select_related("organization", "category", "created_by")
+        qs = WorkListing.objects.select_related("organization", "category", "created_by").annotate(application_count=Count("applications", distinct=True))
         if self.request.method == "GET" and not self.request.user.is_authenticated:
-            return qs.filter(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD)
+            return qs.filter(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD).order_by("-created_at", "id")
         if self.request.method == "GET":
             return qs.filter(
                 Q(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD)
                 | Q(organization__memberships__user=self.request.user, organization__memberships__is_active=True)
                 | Q(applications__worker=self.request.user)
                 | Q(assignments__worker=self.request.user)
-            ).distinct()
-        return qs
+            ).distinct().order_by("-created_at", "id")
+        return qs.order_by("-created_at", "id")
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user, status=WorkListing.Status.DRAFT)
 
@@ -43,8 +43,8 @@ class ListingDetailView(generics.RetrieveUpdateAPIView):
         return [permissions.AllowAny()] if self.request.method == "GET" else [permissions.IsAuthenticated(), IsEmployerAccount()]
     def get_queryset(self):
         if not self.request.user.is_authenticated:
-            return WorkListing.objects.filter(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD).select_related("organization", "category")
-        return WorkListing.objects.select_related("organization", "category").filter(
+            return WorkListing.objects.filter(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD).select_related("organization", "category").annotate(application_count=Count("applications", distinct=True))
+        return WorkListing.objects.select_related("organization", "category").annotate(application_count=Count("applications", distinct=True)).filter(
             Q(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD)
             | Q(organization__memberships__user=self.request.user, organization__memberships__is_active=True)
             | Q(applications__worker=self.request.user)
