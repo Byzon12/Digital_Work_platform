@@ -2,6 +2,7 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework_simplejwt.views import TokenBlacklistView, TokenObtainPairView, TokenRefreshView
 from apps.accounts.tokens import EmailOrUsernameTokenSerializer, EmployerTokenSerializer, WorkerTokenSerializer
+from .health import healthz
 
 class EmailOrUsernameTokenView(TokenObtainPairView):
     serializer_class = EmailOrUsernameTokenSerializer
@@ -13,6 +14,8 @@ class EmployerTokenView(TokenObtainPairView):
     serializer_class = EmployerTokenSerializer
 
 urlpatterns = [
+    path("healthz", healthz, name="healthz"),
+    path("healthz/", healthz, name="healthz-slash"),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
     # Compatibility for clients predating role selection; account_type remains fixed.

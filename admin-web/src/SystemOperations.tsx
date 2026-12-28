@@ -6,8 +6,8 @@ import {
 } from 'lucide-react';
 import ClientTelemetryPanel, { type ClientTelemetry } from './ClientTelemetryPanel';
 import { handleAdminUnauthorized } from './adminSession';
+import { API } from './apiConfig';
 
-const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
 type Service = { name: string; status: string; latency_ms: number | null };
 type AuthEvent = { id: number; identifier_hint: string; outcome: 'success' | 'failed'; reason: string; created_at: string; actor_name: string | null };
 type AuditEvent = { id: number; action: string; target_type: string; target_id: string; reason: string; previous_hash: string; event_hash: string; created_at: string; actor_name: string | null };

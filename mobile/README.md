@@ -1,17 +1,29 @@
-# digital_work_platform
+# DWP Mobile
 
-A new Flutter project.
+The Flutter app is the worker/employer mobile client. The web-only tasking workspace and the Super Admin Portal are not included in this application.
 
-## Getting Started
+## API targets
 
-This project is a starting point for a Flutter application.
+The API base URL is supplied at compile time through `DWP_API_URL`.
 
-A few resources to get you started if this is your first Flutter project:
+- Android emulator development defaults to `http://10.0.2.2:8000/api/v1`.
+- For a staging run, pass the staging HTTPS API URL:
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```powershell
+flutter run --dart-define=DWP_API_URL=https://<staging-api-domain>/api/v1
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Build an Android release against staging with:
+
+```powershell
+flutter build apk --release --dart-define=DWP_API_URL=https://<staging-api-domain>/api/v1
+```
+
+Replace the domain only after the Railway staging API is deployed and verified. Do not commit credentials or `.env` values to Flutter build configuration.
+
+## Local checks
+
+```powershell
+flutter analyze
+flutter test
+```

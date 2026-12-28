@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Bell, BriefcaseBusiness, Check, CheckCircle2, CircleHelp, ClipboardList, Clock3, Eye, FileText, Home, LockKeyhole, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, UserCircle, WalletCards, X, Users, FolderKanban, Banknote, Send, UserRoundPlus } from 'lucide-react';
+import { API } from './apiConfig';
 
-const API = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
 type Page<T> = { results: T[]; count: number };
 type DeviceRequirements = { mandatory: string[]; alternatives: string[][]; optional: string[] };
 type Listing = { id: number; title: string; description: string; requirements: string; task_guidelines: string; organization_name: string; compensation_minor: number; per_worker_budget_minor: number | null; performance_bonus_budget_minor: number; currency: string; required_workers: number; max_applicants: number | null; application_count: number; remaining_applicant_slots: number | null; device_requirements: DeviceRequirements; status: string; close_reason: string; escrow_status: string | null; escrow_payment_mode: string | null; deadline: string | null };
@@ -22,9 +22,12 @@ type User = { id: number; display_name: string; username: string };
 type Props = { token: string; user: User | null; initialRole: 'worker' | 'employer'; onBack: () => void; onPost: () => void; onLogout: () => void; onOpenTasking: (id: number) => void; onNotice: (message: string) => void };
 
 const equipmentLabels: Record<string, string> = { desktop: 'Desktop', laptop: 'Laptop', android_phone: 'Android phone', iphone: 'iPhone', tablet: 'Tablet', webcam: 'Webcam', microphone: 'Microphone', headphones: 'Headphones', external_monitor: 'External monitor', stable_internet: 'Stable internet' };
-function requirementLabels(requirements?: DeviceRequirements) {
-  if (!requirements) return [];
-  return [...requirements.mandatory.map(id => `${equipmentLabels[id] ?? id} required`), ...requirements.alternatives.map(group => `${group.map(id => equipmentLabels[id] ?? id).join(' or ')} required`)];
+function requirementLabels(requirements?: Partial<DeviceRequirements> | null) {
+  const mandatory = Array.isArray(requirements?.mandatory) ? requirements.mandatory.filter((id): id is string => typeof id === 'string') : [];
+  const alternatives = Array.isArray(requirements?.alternatives)
+    ? requirements.alternatives.filter(Array.isArray).map(group => group.filter((id): id is string => typeof id === 'string')).filter(group => group.length > 0)
+    : [];
+  return [...mandatory.map(id => `${equipmentLabels[id] ?? id} required`), ...alternatives.map(group => `${group.map(id => equipmentLabels[id] ?? id).join(' or ')} required`)];
 }
 
 let refreshInFlight: Promise<string | null> | null = null;

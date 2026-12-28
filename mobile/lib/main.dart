@@ -11,6 +11,18 @@ import 'package:intl/intl.dart';
 const apiBase = String.fromEnvironment('DWP_API_URL',
     defaultValue: 'http://10.0.2.2:8000/api/v1');
 const primaryBlue = Color(0xFF2563EB);
+const dwpDeviceOptions = <Map<String, String>>[
+  {'id': 'desktop', 'label': 'Desktop computer'},
+  {'id': 'laptop', 'label': 'Laptop'},
+  {'id': 'android_phone', 'label': 'Android smartphone'},
+  {'id': 'iphone', 'label': 'iPhone'},
+  {'id': 'tablet', 'label': 'Tablet'},
+  {'id': 'webcam', 'label': 'Webcam'},
+  {'id': 'microphone', 'label': 'Microphone'},
+  {'id': 'headphones', 'label': 'Headphones'},
+  {'id': 'external_monitor', 'label': 'External monitor'},
+  {'id': 'stable_internet', 'label': 'Stable internet connection'},
+];
 
 void main() => runApp(const DigitalWorkPlatformApp());
 
@@ -83,7 +95,8 @@ class Listing {
       required this.mode,
       required this.access,
       required this.status,
-      required this.escrowStatus});
+      required this.escrowStatus,
+      this.deviceRequirements = const <String, dynamic>{}});
   final int id;
   final String title;
   final String company;
@@ -95,6 +108,7 @@ class Listing {
   final String access;
   final String status;
   final String? escrowStatus;
+  final Map<String, dynamic> deviceRequirements;
   factory Listing.fromJson(Map<String, dynamic> json) => Listing(
       id: json['id'] as int,
       title: json['title'] as String,
@@ -106,7 +120,10 @@ class Listing {
       mode: json['work_mode'] as String,
       access: json['access_mode'] as String,
       status: json['status'] as String? ?? 'open',
-      escrowStatus: json['escrow_status'] as String?);
+      escrowStatus: json['escrow_status'] as String?,
+      deviceRequirements: json['device_requirements'] is Map
+          ? Map<String, dynamic>.from(json['device_requirements'] as Map)
+          : const <String, dynamic>{});
   String get pay {
     const zeroDigits = {
       'BIF',
@@ -480,6 +497,94 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       await _login();
       return;
     }
+    final requirements = item.deviceRequirements;
+    final mandatory = (requirements['mandatory'] as List? ?? const [])
+        .whereType<String>()
+        .toSet();
+    final alternatives = (requirements['alternatives'] as List? ?? const [])
+        .whereType<List>()
+        .map((group) => group.whereType<String>().toSet())
+        .where((group) => group.isNotEmpty)
+        .toList();
+    final optional = (requirements['optional'] as List? ?? const [])
+        .whereType<String>()
+        .toSet();
+    final hasDeviceRequirements =
+        mandatory.isNotEmpty || alternatives.isNotEmpty || optional.isNotEmpty;
+    var availableDevices = <String>[];
+    if (hasDeviceRequirements) {
+      final selected = <String>{};
+      final confirmed = await showDialog<List<String>>(
+          context: context,
+          builder: (dialogContext) =>
+              StatefulBuilder(builder: (dialogContext, setDialog) {
+                final eligible = mandatory.every(selected.contains) &&
+                    alternatives.every((group) => group.any(selected.contains));
+                return AlertDialog(
+                    title: const Text('Check your equipment'),
+                    content: SizedBox(
+                        width: 420,
+                        child: SingleChildScrollView(
+                            child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                              const Text(
+                                  'Select the devices and equipment you can use for this work.'),
+                              const SizedBox(height: 8),
+                              ...dwpDeviceOptions.map((device) {
+                                final id = device['id']!;
+                                final isMandatory = mandatory.contains(id);
+                                final isAlternative = alternatives
+                                    .any((group) => group.contains(id));
+                                final isOptional = optional.contains(id);
+                                if (!isMandatory &&
+                                    !isAlternative &&
+                                    !isOptional) {
+                                  return const SizedBox.shrink();
+                                }
+                                final type = isMandatory
+                                    ? 'Required'
+                                    : isAlternative
+                                        ? 'One of the alternatives'
+                                        : 'Optional';
+                                return CheckboxListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    value: selected.contains(id),
+                                    title: Text(device['label']!),
+                                    subtitle: Text(type),
+                                    onChanged: (value) => setDialog(() {
+                                          if (value == true) {
+                                            selected.add(id);
+                                          } else {
+                                            selected.remove(id);
+                                          }
+                                        }));
+                              }),
+                              if (!eligible)
+                                const Padding(
+                                    padding: EdgeInsets.only(top: 6),
+                                    child: Text(
+                                        'Select every required device and at least one device from each alternative group.',
+                                        style: TextStyle(
+                                            color: Colors.red, fontSize: 12)))
+                            ]))),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(dialogContext),
+                          child: const Text('Cancel')),
+                      FilledButton(
+                          onPressed: eligible
+                              ? () => Navigator.pop(
+                                  dialogContext, selected.toList())
+                              : null,
+                          child: const Text('Continue to apply'))
+                    ]);
+              }));
+      if (confirmed == null) return;
+      availableDevices = confirmed;
+    }
     try {
       final response = await http.post(Uri.parse('$apiBase/applications/'),
           headers: {
@@ -488,7 +593,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           },
           body: jsonEncode({
             'listing': item.id,
-            'proposal': 'I am interested in this opportunity.'
+            'proposal': 'I am interested in this opportunity.',
+            'available_devices': availableDevices
           }));
       final result = jsonDecode(response.body) as Map<String, dynamic>;
       if (response.statusCode >= 400) {
@@ -508,6 +614,26 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
     }
+  }
+
+  String _deviceRequirementSummary(Listing item) {
+    final requirements = item.deviceRequirements;
+    final names = {
+      for (final device in dwpDeviceOptions) device['id']!: device['label']!,
+    };
+    final mandatory = (requirements['mandatory'] as List? ?? const [])
+        .whereType<String>()
+        .map((id) => names[id] ?? id)
+        .toList();
+    final alternatives = (requirements['alternatives'] as List? ?? const [])
+        .whereType<List>()
+        .map((group) =>
+            group.whereType<String>().map((id) => names[id] ?? id).join(' or '))
+        .where((group) => group.isNotEmpty)
+        .map((group) => '$group (one required)')
+        .toList();
+    return [...mandatory.map((name) => '$name required'), ...alternatives]
+        .join(' · ');
   }
 
   Future<dynamic> _authorizedGet(String path) async {
@@ -1675,6 +1801,30 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final description = TextEditingController();
     final pay = TextEditingController();
     final payerPhone = TextEditingController();
+    final deviceModes = <String, String>{};
+    List<String> devicesInGroup(String group) => deviceModes.entries
+        .where((entry) => entry.value == group)
+        .map((entry) => entry.key)
+        .toList();
+    bool invalidAlternativeGroup() =>
+        ['alternative_1', 'alternative_2', 'alternative_3'].any((group) {
+          final count = devicesInGroup(group).length;
+          return count == 1;
+        });
+    Map<String, dynamic> buildDeviceRequirements() => {
+          'mandatory': deviceModes.entries
+              .where((entry) => entry.value == 'mandatory')
+              .map((entry) => entry.key)
+              .toList(),
+          'alternatives': ['alternative_1', 'alternative_2', 'alternative_3']
+              .map(devicesInGroup)
+              .where((group) => group.length >= 2)
+              .toList(),
+          'optional': deviceModes.entries
+              .where((entry) => entry.value == 'optional')
+              .map((entry) => entry.key)
+              .toList(),
+        };
     int organization = orgs.first['organization'] as int;
     int category = categories.first['id'] as int;
     final values = await showDialog<List<dynamic>>(
@@ -1734,21 +1884,86 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                   value: c['id'] as int,
                                   child: Text(c['name'] as String)))
                               .toList(),
-                          onChanged: (v) => setDialog(() => category = v!))
+                          onChanged: (v) => setDialog(() => category = v!)),
+                      const SizedBox(height: 10),
+                      ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: const Text('Worker device requirements'),
+                          subtitle: const Text(
+                              'Set required, alternative, and optional equipment.'),
+                          initiallyExpanded: false,
+                          children: [
+                            ...dwpDeviceOptions.map((device) => ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(device['label']!),
+                                trailing: SizedBox(
+                                    width: 190,
+                                    child: DropdownButtonFormField<String>(
+                                        value:
+                                            deviceModes[device['id']] ?? 'none',
+                                        isExpanded: true,
+                                        decoration: const InputDecoration(
+                                            isDense: true,
+                                            border: OutlineInputBorder()),
+                                        items: const [
+                                          DropdownMenuItem(
+                                              value: 'none',
+                                              child: Text('Not required')),
+                                          DropdownMenuItem(
+                                              value: 'mandatory',
+                                              child: Text('Mandatory')),
+                                          DropdownMenuItem(
+                                              value: 'alternative_1',
+                                              child:
+                                                  Text('Alternative group 1')),
+                                          DropdownMenuItem(
+                                              value: 'alternative_2',
+                                              child:
+                                                  Text('Alternative group 2')),
+                                          DropdownMenuItem(
+                                              value: 'alternative_3',
+                                              child:
+                                                  Text('Alternative group 3')),
+                                          DropdownMenuItem(
+                                              value: 'optional',
+                                              child: Text('Optional')),
+                                        ],
+                                        onChanged: (value) => setDialog(() {
+                                              if (value == null ||
+                                                  value == 'none') {
+                                                deviceModes
+                                                    .remove(device['id']);
+                                              } else {
+                                                deviceModes[device['id']!] =
+                                                    value;
+                                              }
+                                            }))))),
+                            if (invalidAlternativeGroup())
+                              const Padding(
+                                  padding: EdgeInsets.only(bottom: 8),
+                                  child: Text(
+                                      'Each alternative group must contain at least two devices.',
+                                      style: TextStyle(
+                                          color: Colors.red, fontSize: 12)))
+                          ])
                     ])),
                     actions: [
                       TextButton(
                           onPressed: () => Navigator.pop(context),
                           child: const Text('Cancel')),
                       FilledButton(
-                          onPressed: () => Navigator.pop(context, [
-                                title.text,
-                                description.text,
-                                pay.text,
-                                organization,
-                                category,
-                                payerPhone.text.trim()
-                              ]),
+                          onPressed: invalidAlternativeGroup()
+                              ? null
+                              : () => Navigator.pop(context, [
+                                    title.text,
+                                    description.text,
+                                    pay.text,
+                                    organization,
+                                    category,
+                                    payerPhone.text.trim(),
+                                    buildDeviceRequirements()
+                                  ]),
                           child: Text(paymentMode == 'mock'
                               ? 'Create and reserve mock budget'
                               : 'Create work'))
@@ -1766,6 +1981,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           'title': values[0],
           'description': values[1],
           'requirements': '',
+          'device_requirements': values[6],
           'compensation_minor':
               ((double.tryParse(values[2].toString()) ?? 0) * 100).round(),
           'currency': 'KES',
@@ -2072,13 +2288,15 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   fontSize: 12, fontWeight: FontWeight.w600)),
-                          subtitle: Text(item.company,
+                          subtitle: Text(
+                              _deviceRequirementSummary(item).isEmpty
+                                  ? item.company
+                                  : '${item.company}\n${_deviceRequirementSummary(item)}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 11)),
                           trailing: Text(item.pay,
-                              style: const TextStyle(
-                                  fontSize: 11,
-                                  color: primaryBlue,
-                                  fontWeight: FontWeight.w600)),
+                              style: const TextStyle(fontSize: 11, color: primaryBlue, fontWeight: FontWeight.w600)),
                           onTap: () => _apply(item)))),
                 _sectionTitle('Earnings overview'),
                 _earningsChart(),
@@ -3109,6 +3327,32 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                                           Colors.grey.shade700,
                                                       height: 1.4,
                                                       fontSize: 12)),
+                                              if (_deviceRequirementSummary(
+                                                      item)
+                                                  .isNotEmpty) ...[
+                                                const SizedBox(height: 8),
+                                                Row(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      const Icon(
+                                                          Icons
+                                                              .devices_outlined,
+                                                          size: 15,
+                                                          color: primaryBlue),
+                                                      const SizedBox(width: 5),
+                                                      Expanded(
+                                                          child: Text(
+                                                              _deviceRequirementSummary(
+                                                                  item),
+                                                              style: const TextStyle(
+                                                                  color:
+                                                                      primaryBlue,
+                                                                  fontSize:
+                                                                      11)))
+                                                    ])
+                                              ],
                                               const SizedBox(height: 13),
                                               Row(children: [
                                                 Icon(Icons.public,

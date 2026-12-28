@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, CheckCircle2, Clock3, FileUp, Pause, Play, Save, ShieldCheck, Upload, X } from 'lucide-react';
+import { API } from './apiConfig';
 
-const API = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
 const HEARTBEAT_MS = 15_000;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
@@ -58,9 +58,12 @@ function money(minor: number, currency: string) {
 }
 
 const deviceNames: Record<string, string> = { desktop: 'Desktop computer', laptop: 'Laptop', android_phone: 'Android smartphone', iphone: 'iPhone', tablet: 'Tablet', webcam: 'Webcam', microphone: 'Microphone', headphones: 'Headphones', external_monitor: 'External monitor', stable_internet: 'Stable internet connection' };
-function deviceRequirementLines(requirements: DeviceRequirements | undefined) {
-  if (!requirements) return [];
-  return [...requirements.mandatory.map(id => `${deviceNames[id] ?? id} (mandatory)`), ...requirements.alternatives.map(group => `One of: ${group.map(id => deviceNames[id] ?? id).join(' or ')}`)];
+function deviceRequirementLines(requirements?: Partial<DeviceRequirements> | null) {
+  const mandatory = Array.isArray(requirements?.mandatory) ? requirements.mandatory.filter((id): id is string => typeof id === 'string') : [];
+  const alternatives = Array.isArray(requirements?.alternatives)
+    ? requirements.alternatives.filter(Array.isArray).map(group => group.filter((id): id is string => typeof id === 'string')).filter(group => group.length > 0)
+    : [];
+  return [...mandatory.map(id => `${deviceNames[id] ?? id} (mandatory)`), ...alternatives.map(group => `One of: ${group.map(id => deviceNames[id] ?? id).join(' or ')}`)];
 }
 
 function taskMode(slug: string): 'annotation' | 'transcription' | 'writing' | 'structured' | 'survey' | 'general' {

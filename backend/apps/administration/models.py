@@ -191,3 +191,225 @@ class ClientTelemetryEvent(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class AdminAttendanceSession(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "open", "Clocked in"
+        PENDING = "pending", "Awaiting approval"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_attendance_sessions")
+    clocked_in_at = models.DateTimeField(db_index=True)
+    clocked_out_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.OPEN, db_index=True)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="approved_admin_attendance_sessions")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approval_reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-clocked_in_at", "-pk"]
+        constraints = [models.UniqueConstraint(fields=["user"], condition=models.Q(clocked_out_at__isnull=True), name="admin_one_open_attendance")]
+
+    def payable_seconds(self, until=None):
+        from django.utils import timezone
+        end = self.clocked_out_at or until or timezone.now()
+        seconds = max(0, int((end - self.clocked_in_at).total_seconds()))
+        for pause in self.breaks.all():
+            pause_end = pause.ended_at or end
+            overlap_start = max(self.clocked_in_at, pause.started_at)
+            overlap_end = min(end, pause_end)
+            seconds -= max(0, int((overlap_end - overlap_start).total_seconds()))
+        return max(0, seconds)
+
+
+class AdminAttendanceBreak(models.Model):
+    session = models.ForeignKey(AdminAttendanceSession, on_delete=models.PROTECT, related_name="breaks")
+    started_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["started_at", "pk"]
+        constraints = [models.UniqueConstraint(fields=["session"], condition=models.Q(ended_at__isnull=True), name="admin_one_open_break")]
+
+
+class AdminAttendanceAdjustment(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending approval"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    session = models.ForeignKey(AdminAttendanceSession, on_delete=models.PROTECT, related_name="adjustments")
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="attendance_adjustments_requested")
+    seconds_delta = models.IntegerField()
+    reason = models.TextField()
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                   related_name="attendance_adjustments_decided")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+
+class AdminPayRate(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_pay_rates")
+    hourly_rate = models.DecimalField(max_digits=12, decimal_places=2)
+    currency = models.CharField(max_length=3, default="KES")
+    effective_from = models.DateField(db_index=True)
+    reason = models.TextField()
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_pay_rates_created")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="admin_pay_rates_approved")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-effective_from", "-pk"]
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            existing = type(self).objects.get(pk=self.pk)
+            immutable_fields = ("user_id", "hourly_rate", "currency", "effective_from", "reason", "created_by_id")
+            if any(getattr(existing, field) != getattr(self, field) for field in immutable_fields):
+                raise ValidationError("Pay-rate history is immutable; create a new effective rate.")
+            if existing.approved_by_id or not self.approved_by_id:
+                raise ValidationError("Pay-rate history can only receive one separate approval.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Pay-rate history cannot be deleted.")
+
+
+class AdminPayrollPeriod(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        PENDING = "pending_approval", "Pending approval"
+        APPROVED = "approved", "Approved"
+        PROCESSING = "processing", "Processing"
+        PARTIAL = "partial", "Partially paid"
+        PAID = "paid", "Paid"
+        REVIEW = "review_required", "Reconciliation required"
+
+    start_date = models.DateField()
+    end_date = models.DateField()
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT, db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_payroll_periods_created")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="admin_payroll_periods_approved")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approval_reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-start_date", "-pk"]
+        constraints = [models.UniqueConstraint(fields=["start_date", "end_date"], name="admin_payroll_period_unique")]
+
+
+class AdminPayrollBonus(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending approval"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    period = models.ForeignKey(AdminPayrollPeriod, on_delete=models.PROTECT, related_name="bonuses")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_payroll_bonuses")
+    amount_minor = models.PositiveBigIntegerField()
+    reason = models.TextField()
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_payroll_bonuses_created")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="admin_payroll_bonuses_approved")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+
+class AdminPayrollItem(models.Model):
+    class Status(models.TextChoices):
+        READY = "ready", "Ready"
+        PROCESSING = "processing", "Processing"
+        PAID = "paid", "Paid"
+        FAILED = "failed", "Failed"
+        REVIEW = "review_required", "Reconciliation required"
+
+    period = models.ForeignKey(AdminPayrollPeriod, on_delete=models.PROTECT, related_name="items")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_payroll_items")
+    hourly_rate_snapshot = models.DecimalField(max_digits=12, decimal_places=2)
+    rate_snapshot = models.JSONField(default=list)
+    payable_seconds = models.PositiveIntegerField(default=0)
+    base_amount_minor = models.PositiveBigIntegerField(default=0)
+    bonus_amount_minor = models.PositiveBigIntegerField(default=0)
+    adjustment_amount_minor = models.BigIntegerField(default=0)
+    gross_amount_minor = models.PositiveBigIntegerField(default=0)
+    currency = models.CharField(max_length=3, default="KES")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY, db_index=True)
+    payment_phone = models.CharField(max_length=20, blank=True)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="approved_admin_payroll_items")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approval_reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["user__username", "pk"]
+        constraints = [models.UniqueConstraint(fields=["period", "user"], name="admin_payroll_item_unique")]
+
+
+class AdminPayrollPayment(models.Model):
+    class Status(models.TextChoices):
+        INITIATING = "initiating", "Starting provider request"
+        PENDING = "pending", "Provider processing"
+        PAID = "paid", "Paid"
+        FAILED = "failed", "Failed"
+        REVIEW = "review_required", "Needs reconciliation"
+
+    item = models.ForeignKey(AdminPayrollItem, on_delete=models.PROTECT, related_name="payment_attempts")
+    attempt = models.PositiveSmallIntegerField(default=1)
+    request_reference = models.CharField(max_length=100, unique=True)
+    conversation_id = models.CharField(max_length=100, unique=True, null=True, blank=True)
+    payment_reference = models.CharField(max_length=100, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.INITIATING, db_index=True)
+    last_error = models.TextField(blank=True)
+    initiated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="admin_payroll_payments_initiated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [models.UniqueConstraint(fields=["item", "attempt"], name="admin_payroll_payment_attempt_unique")]
+
+
+class AdminOperationalExpense(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending approval"
+        APPROVED = "approved", "Approved and recorded"
+        REJECTED = "rejected", "Rejected"
+
+    category = models.CharField(max_length=80)
+    vendor = models.CharField(max_length=160, blank=True)
+    description = models.TextField()
+    external_reference = models.CharField(max_length=120, blank=True)
+    amount_minor = models.PositiveBigIntegerField()
+    currency = models.CharField(max_length=3, default="KES")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="operational_expenses_created")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="operational_expenses_approved")
+    ledger_transaction = models.OneToOneField("finance.LedgerTransaction", null=True, blank=True,
+                                              on_delete=models.PROTECT, related_name="admin_operational_expense")
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]

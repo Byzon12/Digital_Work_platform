@@ -37,6 +37,11 @@ from .models import (
     AdminAuditEvent,
     AdminAuditChainState,
     AdminAuthAttempt,
+    AdminAttendanceSession,
+    AdminOperationalExpense,
+    AdminPayRate,
+    AdminPayrollItem,
+    AdminPayrollPayment,
     AdminRoleChangeRequest,
     AdminRolePermission,
     ClientTelemetryEvent,
@@ -1140,6 +1145,32 @@ class AdminExportView(APIView):
             "authentication_logs": (AdminAuthAttempt.objects.order_by("pk").values_list(
                 "id", "identifier_hint", "outcome", "reason", "created_at"),
                 ["id", "account_hint", "outcome", "reason", "created_at"]),
+            "hr_staff": (User.objects.filter(is_staff=True).order_by("pk").values_list(
+                "id", "username", "display_name", "email", "is_active", "date_joined"),
+                ["id", "username", "display_name", "email", "is_active", "date_joined"]),
+            "hr_attendance": (AdminAttendanceSession.objects.select_related("user", "approved_by").order_by("pk").values_list(
+                "id", "user__username", "clocked_in_at", "clocked_out_at", "status", "approved_by__username", "approved_at"),
+                ["id", "staff_username", "clocked_in_at", "clocked_out_at", "status", "approved_by", "approved_at"]),
+            "pay_rates": (AdminPayRate.objects.select_related("user", "created_by", "approved_by").order_by("pk").values_list(
+                "id", "user__username", "hourly_rate", "currency", "effective_from", "created_by__username", "approved_by__username", "approved_at"),
+                ["id", "staff_username", "hourly_rate", "currency", "effective_from", "created_by", "approved_by", "approved_at"]),
+            "payroll": (AdminPayrollItem.objects.select_related("period", "user").order_by("pk").values_list(
+                "id", "period__start_date", "period__end_date", "user__username", "payable_seconds", "hourly_rate_snapshot",
+                "base_amount_minor", "bonus_amount_minor", "adjustment_amount_minor", "gross_amount_minor", "currency", "status"),
+                ["id", "period_start", "period_end", "staff_username", "payable_seconds", "hourly_rate_snapshot",
+                 "base_amount_minor", "bonus_amount_minor", "adjustment_amount_minor", "gross_amount_minor", "currency", "status"]),
+            "staff_payments": (AdminPayrollPayment.objects.select_related("item__user", "initiated_by").order_by("pk").values_list(
+                "id", "item__user__username", "request_reference", "payment_reference", "status", "initiated_by__username", "created_at", "updated_at"),
+                ["id", "staff_username", "request_reference", "provider_reference", "status", "initiated_by", "created_at", "updated_at"]),
+            "operational_expenses": (AdminOperationalExpense.objects.select_related("created_by", "approved_by", "ledger_transaction").order_by("pk").values_list(
+                "id", "category", "vendor", "description", "external_reference", "amount_minor", "currency", "status",
+                "created_by__username", "approved_by__username", "ledger_transaction__reference", "created_at", "approved_at"),
+                ["id", "category", "vendor", "description", "external_reference", "amount_minor", "currency", "status",
+                 "created_by", "approved_by", "ledger_reference", "created_at", "approved_at"]),
+            "financial_reports": (LedgerEntry.objects.select_related("transaction", "account").order_by("pk").values_list(
+                "id", "transaction__reference", "transaction__kind", "transaction__currency", "transaction__is_mock",
+                "account__system_code", "debit_minor", "credit_minor", "created_at"),
+                ["id", "reference", "kind", "currency", "is_mock", "account_code", "debit_minor", "credit_minor", "created_at"]),
         }
         if resource not in datasets:
             return Response({"detail": "This resource does not provide a supported export."}, status=status.HTTP_404_NOT_FOUND)

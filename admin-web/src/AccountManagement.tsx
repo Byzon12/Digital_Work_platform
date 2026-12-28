@@ -4,9 +4,9 @@ import {
   KeyRound, LockKeyhole, ShieldCheck, Trash2, UserRound, Users,
 } from 'lucide-react';
 import { handleAdminUnauthorized } from './adminSession';
+import { API } from './apiConfig';
 import './AccountManagement.css';
 
-const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
 
 type Role = 'worker' | 'employer';
 type Account = {

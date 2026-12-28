@@ -85,6 +85,8 @@ class LedgerTransaction(models.Model):
         WITHDRAWAL = "withdrawal", "Withdrawal"
         REFUND = "refund", "Refund"
         ADJUSTMENT = "adjustment", "Adjustment"
+        STAFF_PAYROLL = "staff_payroll", "Administrative staff payroll"
+        OPERATIONAL_EXPENSE = "operational_expense", "Operational expense"
     reference = models.CharField(max_length=160, unique=True)
     kind = models.CharField(max_length=24, choices=Kind.choices)
     currency = models.CharField(max_length=3)

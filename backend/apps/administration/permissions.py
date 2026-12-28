@@ -37,6 +37,15 @@ ADMIN_RESOURCES = {
     "role_management": "Roles and permissions",
     "account_settings": "Administrator account settings",
     "system_settings": "System settings",
+    "my_attendance": "My attendance",
+    "my_payments": "My payments",
+    "hr_staff": "Administrative staff",
+    "hr_attendance": "Staff attendance",
+    "pay_rates": "Staff pay rates",
+    "payroll": "Staff payroll",
+    "staff_payments": "Staff payments",
+    "financial_reports": "Financial reports",
+    "operational_expenses": "Operational expenses",
 }
 
 
@@ -47,6 +56,16 @@ def _grant(*resource_actions):
 # The migration seeds these defaults. Missing rows are denied, so permission
 # changes made in IAM are effective immediately and remain role-scoped.
 DEFAULT_ROLE_GRANTS = {
+    "super_admin": _grant(
+        "my_attendance.view", "my_attendance.create", "my_attendance.update", "my_payments.view",
+        "hr_staff.view", "hr_staff.update", "hr_staff.export",
+        "hr_attendance.view", "hr_attendance.create", "hr_attendance.update", "hr_attendance.approve", "hr_attendance.export",
+        "pay_rates.view", "pay_rates.create", "pay_rates.update", "pay_rates.approve", "pay_rates.export",
+        "payroll.view", "payroll.create", "payroll.update", "payroll.approve", "payroll.export",
+        "staff_payments.view", "staff_payments.create", "staff_payments.approve", "staff_payments.export",
+        "financial_reports.view", "financial_reports.export",
+        "operational_expenses.view", "operational_expenses.create", "operational_expenses.approve", "operational_expenses.export",
+    ),
     "support_admin": _grant(
         "dashboard.view", "analytics.view", "workers.view", "workers.update",
         "employers.view", "employers.update", "organizations.view", "organizations.update",
@@ -55,11 +74,20 @@ DEFAULT_ROLE_GRANTS = {
         "account_verification.approve", "listings.view", "listings.update", "listings.approve",
         "tasks.view",
         "account_settings.view", "account_settings.update",
+        "my_attendance.view", "my_attendance.create", "my_attendance.update", "my_payments.view",
     ),
     "finance_admin": _grant(
         "dashboard.view", "analytics.view", "workers.view", "employers.view",
         "transactions.view", "transactions.export",
         "revenue.view", "revenue.export",
+        "my_attendance.view", "my_attendance.create", "my_attendance.update", "my_payments.view",
+        "hr_staff.view", "hr_staff.update", "hr_staff.export",
+        "hr_attendance.view", "hr_attendance.create", "hr_attendance.update", "hr_attendance.approve", "hr_attendance.export",
+        "pay_rates.view", "pay_rates.create", "pay_rates.update", "pay_rates.approve", "pay_rates.export",
+        "payroll.view", "payroll.create", "payroll.update", "payroll.approve", "payroll.export",
+        "staff_payments.view", "staff_payments.create", "staff_payments.approve", "staff_payments.export",
+        "financial_reports.view", "financial_reports.export",
+        "operational_expenses.view", "operational_expenses.create", "operational_expenses.approve", "operational_expenses.export",
         "account_settings.view", "account_settings.update",
     ),
     "security_admin": _grant(
@@ -68,11 +96,13 @@ DEFAULT_ROLE_GRANTS = {
         "security_operations.view",
         "authentication_logs.view", "authentication_logs.export", "audit_logs.view", "audit_logs.export",
         "account_settings.view", "account_settings.update",
+        "my_attendance.view", "my_attendance.create", "my_attendance.update", "my_payments.view",
     ),
     "system_admin": _grant(
         "dashboard.view", "analytics.view", "system_health.view", "live_monitoring.view",
         "infrastructure.view", "database.view", "backups.view",
         "account_settings.view", "account_settings.update",
+        "my_attendance.view", "my_attendance.create", "my_attendance.update", "my_payments.view",
     ),
 }
 

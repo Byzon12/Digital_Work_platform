@@ -4,6 +4,15 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework.throttling import ScopedRateThrottle
 
 from .auth import AdminTokenSerializer
+from .hr_views import (
+    AdminAttendanceAdjustmentDecisionView, AdminAttendanceAdjustmentView,
+    AdminAttendanceDecisionView, AdminAttendanceListView, AdminFinancialReportsView, AdminHROverviewView,
+    AdminHRStaffView, AdminMyAttendanceActionView, AdminMyAttendanceView,
+    AdminMyPaymentsView, AdminStaffPaymentsView, AdminPayRateDecisionView, AdminPayRateView,
+    AdminOperationalExpenseDecisionView, AdminOperationalExpenseView,
+    AdminPayrollBonusDecisionView, AdminPayrollBonusView,
+    AdminPayrollPeriodActionView, AdminPayrollPeriodListView,
+)
 from .views import (
     AdminAuditListView,
     AdminAccountRoleView,
@@ -62,4 +71,23 @@ urlpatterns = [
     path("iam/permissions/", AdminRolePermissionsView.as_view(), name="admin-role-permissions"),
     path("audit-logs/integrity/", AdminAuditIntegrityView.as_view(), name="admin-audit-integrity"),
     path("exports/<str:resource>/", AdminExportView.as_view(), name="admin-export"),
+    path("hr/overview/", AdminHROverviewView.as_view(), name="admin-hr-overview"),
+    path("hr/staff/", AdminHRStaffView.as_view(), name="admin-hr-staff"),
+    path("hr/my-attendance/", AdminMyAttendanceView.as_view(), name="admin-my-attendance"),
+    path("hr/my-attendance/action/", AdminMyAttendanceActionView.as_view(), name="admin-my-attendance-action"),
+    path("hr/attendance/", AdminAttendanceListView.as_view(), name="admin-hr-attendance"),
+    path("hr/attendance/<int:pk>/decision/", AdminAttendanceDecisionView.as_view(), name="admin-hr-attendance-decision"),
+    path("hr/attendance/adjustments/", AdminAttendanceAdjustmentView.as_view(), name="admin-hr-attendance-adjustment"),
+    path("hr/attendance/adjustments/<int:pk>/decision/", AdminAttendanceAdjustmentDecisionView.as_view(), name="admin-hr-attendance-adjustment-decision"),
+    path("hr/pay-rates/", AdminPayRateView.as_view(), name="admin-hr-pay-rates"),
+    path("hr/pay-rates/<int:pk>/approve/", AdminPayRateDecisionView.as_view(), name="admin-hr-pay-rate-approve"),
+    path("hr/payroll/periods/", AdminPayrollPeriodListView.as_view(), name="admin-hr-payroll-periods"),
+    path("hr/payroll/periods/<int:pk>/<str:action>/", AdminPayrollPeriodActionView.as_view(), name="admin-hr-payroll-period-action"),
+    path("hr/payroll/bonuses/", AdminPayrollBonusView.as_view(), name="admin-hr-payroll-bonuses"),
+    path("hr/payroll/bonuses/<int:pk>/decision/", AdminPayrollBonusDecisionView.as_view(), name="admin-hr-payroll-bonus-decision"),
+    path("hr/my-payments/", AdminMyPaymentsView.as_view(), name="admin-my-payments"),
+    path("hr/staff-payments/", AdminStaffPaymentsView.as_view(), name="admin-hr-staff-payments"),
+    path("hr/financial-reports/", AdminFinancialReportsView.as_view(), name="admin-hr-financial-reports"),
+    path("hr/operational-expenses/", AdminOperationalExpenseView.as_view(), name="admin-hr-operational-expenses"),
+    path("hr/operational-expenses/<int:pk>/decision/", AdminOperationalExpenseDecisionView.as_view(), name="admin-hr-operational-expense-decision"),
 ]

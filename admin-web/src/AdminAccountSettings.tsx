@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Bell, CheckCircle2, LockKeyhole, UserRound } from 'lucide-react';
 import { handleAdminUnauthorized } from './adminSession';
+import { API } from './apiConfig';
 
-const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
 type Preferences = { theme: 'system' | 'light' | 'dark'; language: 'en' | 'sw'; timezone: 'Africa/Nairobi' | 'UTC'; profile_visibility: 'public' | 'platform' | 'private'; discoverable: boolean; notifications: { applications: boolean; assignments: boolean; messages: boolean; payments: boolean; product_updates: boolean } };
 type Account = { username: string; email: string; first_name: string; last_name: string; display_name: string; phone_number: string; preferences: Preferences };
 const defaults: Preferences = { theme: 'system', language: 'en', timezone: 'Africa/Nairobi', profile_visibility: 'platform', discoverable: true, notifications: { applications: true, assignments: true, messages: true, payments: true, product_updates: false } };

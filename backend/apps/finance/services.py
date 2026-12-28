@@ -102,6 +102,46 @@ def _record_performance_bonus(payment, receipt, *, is_mock=False):
     )
 
 
+def record_admin_payroll(payment, receipt, *, is_mock=False):
+    """Post a confirmed staff payroll disbursement as an immutable balanced journal."""
+    from apps.accounts.models import InAppNotification
+    from apps.accounts.notifications import send_in_app_notification
+
+    item = payment.item
+    expense = _account(currency=item.currency, system_code="staff_payroll_expense")
+    clearing = _account(currency=item.currency, system_code="mpesa_clearing")
+    ledger = _post(
+        f"DWP-ADMIN-PAY-{payment.pk}",
+        LedgerTransaction.Kind.STAFF_PAYROLL,
+        item.currency,
+        f"{'MOCK simulation: ' if is_mock else ''}Staff payroll for {item.user.username}; period {item.period.start_date} to {item.period.end_date}; provider reference {receipt}",
+        [(expense, item.gross_amount_minor, 0), (clearing, 0, item.gross_amount_minor)],
+        is_mock=is_mock,
+    )
+    send_in_app_notification(
+        item.user,
+        category=InAppNotification.Category.PAYMENTS,
+        title="Staff payment completed",
+        message=f"Your {item.currency} {Decimal(item.gross_amount_minor) / Decimal(100):,.2f} staff payment for {item.period.start_date} to {item.period.end_date} was confirmed."
+                + (" This was recorded in mock mode; no money was transferred." if is_mock else f" Provider reference: {receipt}."),
+        source_key=f"admin-payroll-payment:{payment.pk}:paid",
+    )
+    return ledger
+
+
+def record_operational_expense(expense):
+    """Post an independently approved operational expense to the shared ledger."""
+    expense_account = _account(currency=expense.currency, system_code="operational_expense")
+    clearing = _account(currency=expense.currency, system_code="mpesa_clearing")
+    return _post(
+        f"DWP-ADMIN-EXPENSE-{expense.pk}",
+        LedgerTransaction.Kind.OPERATIONAL_EXPENSE,
+        expense.currency,
+        f"{expense.category}: {expense.description[:140]}" + (f"; ref {expense.external_reference}" if expense.external_reference else ""),
+        [(expense_account, expense.amount_minor, 0), (clearing, 0, expense.amount_minor)],
+    )
+
+
 def begin_performance_bonus_payment(review, gross_amount_minor):
     """Pay a funded 100%-quality bonus once, independently from base earnings."""
     from apps.work.models import Assignment, SubmissionReview
@@ -502,6 +542,70 @@ def process_b2c_result(payload, timed_out=False):
             elif payment.status in [PerformanceBonusPayment.Status.PENDING, PerformanceBonusPayment.Status.REVIEW_REQUIRED]:
                 payment.status = PerformanceBonusPayment.Status.FAILED
                 payment.save(update_fields=["status", "updated_at"])
+        event.processed_at = timezone.now()
+        event.save(update_fields=["processed_at"])
+        return
+
+    from apps.administration.models import AdminAuditEvent, AdminPayrollItem, AdminPayrollPayment, AdminPayrollPeriod
+    admin_payroll_match = Q(conversation_id=conversation_id)
+    if originator_id:
+        admin_payroll_match |= Q(request_reference=originator_id)
+    payroll_target = AdminPayrollPayment.objects.filter(admin_payroll_match).first()
+    if payroll_target:
+        with transaction.atomic():
+            payment = AdminPayrollPayment.objects.select_for_update().select_related("item__period", "item__user").get(pk=payroll_target.pk)
+            item = AdminPayrollItem.objects.select_for_update().get(pk=payment.item_id)
+            if timed_out:
+                if payment.status == AdminPayrollPayment.Status.PENDING:
+                    payment.status = AdminPayrollPayment.Status.REVIEW
+                    payment.last_error = result.get("ResultDesc", "M-Pesa payroll timed out; reconciliation is required before retry.")
+                    payment.save(update_fields=["status", "last_error", "updated_at"])
+                    item.status = AdminPayrollItem.Status.REVIEW
+                    item.save(update_fields=["status", "updated_at"])
+                    AdminAuditEvent.objects.create(
+                        actor=payment.initiated_by, action="payroll.provider_timeout", target_type="admin_payroll_payment",
+                        target_id=str(payment.pk), reason=payment.last_error,
+                        details={"item_id": item.pk, "period_id": item.period_id, "conversation_id": conversation_id},
+                    )
+            elif int(result.get("ResultCode", -1)) == 0:
+                params = {entry.get("Key"): entry.get("Value") for entry in result.get("ResultParameters", {}).get("ResultParameter", [])}
+                receipt = str(params.get("TransactionReceipt", "")) or conversation_id
+                if payment.status in [AdminPayrollPayment.Status.PENDING, AdminPayrollPayment.Status.REVIEW]:
+                    payment.status = AdminPayrollPayment.Status.PAID
+                    payment.payment_reference = receipt
+                    payment.last_error = ""
+                    payment.save(update_fields=["status", "payment_reference", "last_error", "updated_at"])
+                    item.status = AdminPayrollItem.Status.PAID
+                    item.save(update_fields=["status", "updated_at"])
+                    record_admin_payroll(payment, receipt)
+                    AdminAuditEvent.objects.create(
+                        actor=payment.initiated_by, action="payroll.provider_confirmed", target_type="admin_payroll_payment",
+                        target_id=str(payment.pk), reason="The payment provider confirmed the payroll disbursement.",
+                        details={"item_id": item.pk, "period_id": item.period_id, "conversation_id": conversation_id,
+                                 "payment_reference": receipt, "amount_minor": item.gross_amount_minor, "currency": item.currency},
+                    )
+            elif payment.status in [AdminPayrollPayment.Status.PENDING, AdminPayrollPayment.Status.REVIEW]:
+                payment.status = AdminPayrollPayment.Status.FAILED
+                payment.last_error = result.get("ResultDesc", "Daraja reported that payroll payment failed.")
+                payment.save(update_fields=["status", "last_error", "updated_at"])
+                item.status = AdminPayrollItem.Status.FAILED
+                item.save(update_fields=["status", "updated_at"])
+                AdminAuditEvent.objects.create(
+                    actor=payment.initiated_by, action="payroll.provider_failed", target_type="admin_payroll_payment",
+                    target_id=str(payment.pk), reason=payment.last_error,
+                    details={"item_id": item.pk, "period_id": item.period_id, "conversation_id": conversation_id},
+                )
+            period = item.period
+            statuses = list(period.items.values_list("status", flat=True))
+            if statuses and all(value == AdminPayrollItem.Status.PAID for value in statuses):
+                period.status = AdminPayrollPeriod.Status.PAID
+            elif AdminPayrollItem.Status.REVIEW in statuses:
+                period.status = AdminPayrollPeriod.Status.REVIEW
+            elif AdminPayrollItem.Status.PROCESSING in statuses:
+                period.status = AdminPayrollPeriod.Status.PROCESSING
+            else:
+                period.status = AdminPayrollPeriod.Status.PARTIAL
+            period.save(update_fields=["status", "updated_at"])
         event.processed_at = timezone.now()
         event.save(update_fields=["processed_at"])
         return

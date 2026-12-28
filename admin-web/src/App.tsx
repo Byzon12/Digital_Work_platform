@@ -2,16 +2,19 @@ import { Component, useEffect, useMemo, useState } from 'react';
 import {
   Activity, AlertCircle, ArrowDownLeft, ArrowUpRight, BarChart3, Bell, BriefcaseBusiness, Building2,
   CheckCircle2, ChevronDown, CircleDollarSign, ClipboardCheck, ClipboardList, FileClock, Filter, Globe2,
-  LayoutDashboard, LockKeyhole, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Users,
+  LayoutDashboard, LockKeyhole, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Users, Clock3,
   UserRound, XCircle,
 } from 'lucide-react';
 import SystemOperations, { RoleManagementPage } from './SystemOperations';
 import ClientTelemetryPanel, { type ClientTelemetry } from './ClientTelemetryPanel';
 import AdminAccountSettings from './AdminAccountSettings';
 import AccountManagementPage from './AccountManagement';
+import { HumanResources, MyAttendancePage, MyPaymentsPage, QuickAttendance } from './HumanResources';
+import './hr.css';
 import { handleAdminUnauthorized } from './adminSession';
+import './admin-notifications.css';
+import { API } from './apiConfig';
 
-const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1';
 type Admin = { id: number; username: string; display_name: string; email: string; role: string; groups: string[]; permissions: string[] };
 type Page<T> = { count: number; next: string | null; previous: string | null; results: T[] };
 type UserRow = { id: number; username: string; display_name: string; email: string; account_type: 'worker' | 'employer'; is_active: boolean; is_staff: boolean; is_superuser: boolean; date_joined: string; groups: string[] };
@@ -52,7 +55,21 @@ const navGroups: { title: string; items: NavEntry[] }[] = [
     ] },
     { label: 'Jobs & projects', icon: BriefcaseBusiness }, { label: 'Tasks', icon: ClipboardList }, { label: 'Quality assurance', icon: ClipboardCheck },
   ] },
-  { title: 'Finance', items: [{ label: 'Transactions', icon: ArrowDownLeft }, { label: 'Withdrawals', icon: ArrowUpRight }, { label: 'Revenue', icon: CircleDollarSign }] },
+  { title: 'Finance', items: [
+    { label: 'Transactions', icon: ArrowDownLeft }, { label: 'Withdrawals', icon: ArrowUpRight },
+    { label: 'Revenue', icon: CircleDollarSign },
+    { label: 'Human Resources', icon: Users, children: [
+      { label: 'HR overview', page: 'Human Resources:overview' },
+      { label: 'Staff management', page: 'Human Resources:staff' },
+      { label: 'Attendance records', page: 'Human Resources:attendance' },
+      { label: 'Pay rate configuration', page: 'Human Resources:pay-rates' },
+      { label: 'Payroll management', page: 'Human Resources:payroll' },
+      { label: 'Operational expenses', page: 'Human Resources:expenses' },
+      { label: 'Payment history', page: 'Human Resources:payment-history' },
+      { label: 'Financial reports', page: 'Human Resources:reports' },
+    ] },
+    { label: 'My attendance', icon: Clock3 }, { label: 'My payments', icon: CircleDollarSign },
+  ] },
   { title: 'System', items: [{ label: 'Operations & Security', icon: Shield }, { label: 'Identity & access', icon: LockKeyhole }, { label: 'Disputes', icon: AlertCircle }, { label: 'Announcements', icon: Bell }, { label: 'System health', icon: Activity }, { label: 'Security', icon: Shield }, { label: 'Audit logs', icon: FileClock }, { label: 'Settings', icon: Settings }] },
 ];
 const pagePermissions: Record<string, string[]> = {
@@ -64,12 +81,19 @@ const pagePermissions: Record<string, string[]> = {
   'System health': ['system_health.view'], Security: ['security_operations.view'],
   'Audit logs': ['audit_logs.view'], 'Identity & access': ['role_management.view'],
   Announcements: ['system_settings.update'], Settings: ['account_settings.view'],
+  'Human Resources': ['hr_staff.view'], 'Human Resources:overview': ['hr_staff.view'],
+  'Human Resources:staff': ['hr_staff.view'], 'Human Resources:attendance': ['hr_attendance.view'],
+  'Human Resources:pay-rates': ['pay_rates.view'], 'Human Resources:payroll': ['payroll.view'],
+  'Human Resources:expenses': ['operational_expenses.view'],
+  'Human Resources:payment-history': ['staff_payments.view'], 'Human Resources:reports': ['financial_reports.view'],
+  'My attendance': ['my_attendance.view'], 'My payments': ['my_payments.view'],
 };
 
 function can(admin: Admin, resource: string, action: string = 'view') { return admin.permissions.includes(`${resource}.${action}`); }
 function canAny(admin: Admin, permissionKeys: string[]) { return permissionKeys.some(key => admin.permissions.includes(key)); }
 function canOpenPage(admin: Admin, page: string) {
   if (page === 'Employers:organizations') return can(admin, 'organizations', 'view');
+  if (pagePermissions[page]) return canAny(admin, pagePermissions[page]);
   const base = page.split(':')[0];
   return canAny(admin, pagePermissions[base] ?? []);
 }
@@ -87,7 +111,7 @@ export default function App() {
   const [page, setPage] = useState('Dashboard');
   const [error, setError] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({ Workers: true, Employers: true });
+  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({ Workers: true, Employers: true, 'Human Resources': true });
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
@@ -132,11 +156,11 @@ export default function App() {
           </div>;
         })}</div>;
       })}</nav>
-      <div className="sidebar-bottom"><div className="secure-label"><ShieldCheck size={16}/><span><b>Admin session</b><small>Protected workspace</small></span><span className="online-dot"/></div><button className="logout-button" onClick={logout}><LogOut size={16}/> Sign out</button></div>
+      <div className="sidebar-bottom"><div className="secure-label"><ShieldCheck size={16}/><span><b>Admin session</b><small>Protected workspace</small></span><span className="online-dot"/></div>{can(admin, 'my_attendance', 'view') && <QuickAttendance token={token} canAct={can(admin, 'my_attendance', 'create')} onOpen={() => navigate('My attendance')}/>}<button className="logout-button" onClick={logout}><LogOut size={16}/> Sign out</button></div>
     </aside>
     {menuOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setMenuOpen(false)}/>}
     <main className="admin-main">
-      <header className="admin-topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><div className="breadcrumbs"><span>Admin</span><b>/</b><strong>{currentPageLabel}</strong></div><div className="topbar-right">{(can(admin, 'system_health', 'view') || can(admin, 'live_monitoring', 'view')) && <AdminSystemStatus token={token} live={!can(admin, 'system_health', 'view')}/>}<button className="top-icon" aria-label="Notifications"><Bell size={17}/><i/></button><button className="admin-profile"><span className="profile-avatar">{admin.display_name.slice(0, 1).toUpperCase()}</span><span><b>{admin.display_name}</b><small>{adminRoleLabel}</small></span><ChevronDown size={15}/></button></div></header>
+      <header className="admin-topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><div className="breadcrumbs"><span>Admin</span><b>/</b><strong>{currentPageLabel}</strong></div><div className="topbar-right">{(can(admin, 'system_health', 'view') || can(admin, 'live_monitoring', 'view')) && <AdminSystemStatus token={token} live={!can(admin, 'system_health', 'view')}/>}<AdminNotifications token={token} onNavigate={navigate}/><button className="admin-profile"><span className="profile-avatar">{admin.display_name.slice(0, 1).toUpperCase()}</span><span><b>{admin.display_name}</b><small>{adminRoleLabel}</small></span><ChevronDown size={15}/></button></div></header>
       {error && <div className="global-error"><AlertCircle size={17}/>{error}<button onClick={() => setError('')}><XCircle size={15}/></button></div>}
       {!canOpenPage(admin, page) && <div className="page-content"><Panel title="Access not granted" subtitle="Your current administrator permissions do not allow this module."><EmptyState title="Module access is restricted" body="Ask a Super Admin to review the role's resource permissions in Identity & access."/></Panel></div>}
       {page === 'Dashboard' && canOpenPage(admin, page) && <Dashboard token={token} permissions={admin.permissions} setPage={navigate} setError={setError}/>}
@@ -153,6 +177,9 @@ export default function App() {
       {page === 'Quality assurance' && canOpenPage(admin, page) && <TasksPage token={token} canExport={can(admin, 'tasks', 'export')} setError={setError} quality/>}
       {page === 'Transactions' && canOpenPage(admin, page) && <TransactionsPage token={token} resource="transactions" canExport={can(admin, 'transactions', 'export')} setError={setError}/>}
       {page === 'Revenue' && canOpenPage(admin, page) && <TransactionsPage token={token} resource="revenue" canExport={can(admin, 'revenue', 'export')} setError={setError} revenue/>}
+      {page.startsWith('Human Resources') && canOpenPage(admin, page) && <HumanResources token={token} admin={admin} section={page.split(':')[1] ?? 'overview'} setError={setError}/>}
+      {page === 'My attendance' && canOpenPage(admin, page) && <MyAttendancePage token={token} canAct={can(admin, 'my_attendance', 'create')} setError={setError}/>}
+      {page === 'My payments' && canOpenPage(admin, page) && <MyPaymentsPage token={token} setError={setError}/>}
       {page === 'Settings' && canOpenPage(admin, page) && <AdminAccountSettings token={token} onLogout={logout}/>}
       {(page === 'Withdrawals' || page === 'Disputes' || page === 'Announcements') && canOpenPage(admin, page) && <RoadmapPage page={page} />}
       {page === 'Audit logs' && canOpenPage(admin, page) && <AuditPage token={token} canExport={can(admin, 'audit_logs', 'export')} setError={setError}/>}
@@ -193,6 +220,42 @@ function AdminSystemStatus({ token, live = false }: { token: string; live?: bool
   const label = loading ? 'Checking systems' : error ? 'Health unavailable' : operational ? 'All systems operational' : 'Service degraded';
   const tone = loading ? 'checking' : error ? 'unavailable' : operational ? 'operational' : 'degraded';
   return <span className="system-state" title="Based on the latest permitted backend health check"><i className={tone}/>{label}</span>;
+}
+
+type AdminNotification = { id: number; category: string; title: string; message: string; is_read: boolean; created_at: string };
+function AdminNotifications({ token, onNavigate }: { token: string; onNavigate: (page: string) => void }) {
+  const [notifications, setNotifications] = useState<AdminNotification[]>([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const response = await fetch(`${API}/notifications/`, { headers: { Authorization: `Bearer ${token}` } });
+        handleAdminUnauthorized(response);
+        if (!response.ok) return;
+        const body = await response.json();
+        if (active) setNotifications(Array.isArray(body) ? body : body.results ?? []);
+      } catch { /* Notification polling must not block administrative work. */ }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [token]);
+  async function openNotification(item: AdminNotification) {
+    if (!item.is_read) {
+      try {
+        const response = await fetch(`${API}/notifications/${item.id}/read/`, {
+          method: 'POST', headers: { Authorization: `Bearer ${token}` },
+        });
+        handleAdminUnauthorized(response);
+        if (response.ok) setNotifications(previous => previous.map(row => row.id === item.id ? { ...row, is_read: true } : row));
+      } catch { /* Keep the notification visible if marking it read fails. */ }
+    }
+    if (item.category === 'payments') onNavigate('My payments');
+    setOpen(false);
+  }
+  const unread = notifications.filter(item => !item.is_read).length;
+  return <div className="admin-notifications"><button className="top-icon admin-notification-trigger" aria-label={`Notifications${unread ? `, ${unread} unread` : ''}`} aria-expanded={open} onClick={() => setOpen(value => !value)}><Bell size={17}/>{unread > 0 && <i>{unread > 9 ? '9+' : unread}</i>}</button>{open && <><button className="admin-notifications-dismiss" aria-label="Close notifications" onClick={() => setOpen(false)}/><section className="admin-notifications-menu"><header><b>Notifications</b><span>{unread} unread</span></header>{notifications.length ? notifications.slice(0, 12).map(item => <button key={item.id} className={`admin-notification-row ${item.is_read ? '' : 'unread'}`} onClick={() => void openNotification(item)}><span className="notification-dot"/><span><b>{item.title}</b><small>{item.message}</small><time>{new Date(item.created_at).toLocaleString()}</time></span></button>) : <p className="admin-notifications-empty">No notifications yet.</p>}</section></>}</div>;
 }
 
 function Dashboard({ token, permissions, setPage, setError, analytics = false }: { token: string; permissions: string[]; setPage: (page: string) => void; setError: (message: string) => void; analytics?: boolean }) {
