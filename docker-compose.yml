@@ -33,6 +33,7 @@ services:
       POSTGRES_PORT: 5432
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:5174}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:5173,http://localhost:5174}
       DWP_PAYMENT_MODE: ${DWP_PAYMENT_MODE:-mock}
       DARAJA_ENVIRONMENT: ${DARAJA_ENVIRONMENT:-sandbox}
       DARAJA_CONSUMER_KEY: ${DARAJA_CONSUMER_KEY:-}
@@ -61,7 +62,9 @@ services:
     working_dir: /app
     command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
     environment:
-      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/v1}
+      DWP_WATCH_POLLING: '1'
+      # Use the browser hostname in development unless an API URL is provided.
+      VITE_API_URL: ${VITE_API_URL:-}
     volumes:
       - ./web:/app
     ports:
@@ -73,6 +76,7 @@ services:
     working_dir: /app
     command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
     environment:
+      DWP_WATCH_POLLING: '1'
       VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/v1}
     volumes:
       - ./admin-web:/app

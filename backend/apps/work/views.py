@@ -99,7 +99,7 @@ class AssignmentListCreateView(generics.ListCreateAPIView):
     serializer_class = AssignmentSerializer
     permission_classes = [permissions.IsAuthenticated, EmployerWritesOnly]
     def get_queryset(self):
-        return Assignment.objects.filter(Q(worker=self.request.user) | Q(listing__organization__memberships__user=self.request.user, listing__organization__memberships__is_active=True)).select_related("listing", "worker", "assigned_by").distinct()
+        return Assignment.objects.filter(Q(worker=self.request.user) | Q(listing__organization__memberships__user=self.request.user, listing__organization__memberships__is_active=True, listing__organization__memberships__role__in=[Membership.Role.OWNER, Membership.Role.MANAGER])).select_related("listing", "worker", "assigned_by").prefetch_related("attendance").distinct()
     def perform_create(self, serializer):
         assignment = serializer.save(assigned_by=self.request.user)
         AssignmentEvent.objects.create(assignment=assignment, actor=self.request.user, to_status=assignment.status, note="Managed assignment created")
@@ -126,7 +126,10 @@ class SubmissionListCreateView(generics.ListCreateAPIView):
                 consented = assignment.tasking.consent_status == TaskingWorkspace.ConsentStatus.ACCEPTED
             except TaskingWorkspace.DoesNotExist:
                 consented = False
-            if not consented:
+            if assignment.listing.work_mode == "onsite":
+                from .attendance import validate_completion
+                validate_completion(assignment)
+            elif not consented:
                 raise serializers.ValidationError({"assignment": "Accept task consent before submitting work."})
             previous = assignment.status
             latest_revision = assignment.submissions.aggregate(value=Max("revision_number"))["value"] or 0

@@ -14,6 +14,8 @@ type TaskingData = { assignment: Assignment; listing: Listing; workspace: { cons
 
 const emptyDraft: TaskDraft = { response: '', annotation_label: '', annotation_notes: '', structured_data: '', attachment_ids: [], deliverable_url: '' };
 
+import {ThemeButton} from './theme'
+
 async function authorizedFetch(path: string, token: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${localStorage.getItem('dwp.access') || token}`);
@@ -388,7 +390,7 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
     <header className="tasking-topbar">
       <button className="tasking-brand" onClick={() => { void pauseSession().then(paused => { if (paused) onExit(); }); }}><img src="/dwp-mark.png" alt="DWP"/><span><b>DWP Tasking</b><small>Worker workspace</small></span></button>
       <button className="tasking-back" onClick={() => { void pauseSession().then(paused => { if (paused) onExit(); }); }}><ArrowLeft size={16}/> Worker workspace</button>
-      <div className="tasking-top-status"><span className={`tasking-state tasking-${data.assignment.status}`}>{data.assignment.status.replace('_', ' ')}</span><span className="tasking-time" data-clock-pulse={clockPulse}><Clock3 size={16}/><b>{formatDuration(liveSeconds)}</b><small>active working time</small></span></div>
+      <div className="tasking-top-status"><ThemeButton save={theme => request('/me/',token,'PATCH',{preferences:{theme}})}/><span className={`tasking-state tasking-${data.assignment.status}`}>{data.assignment.status.replace('_', ' ')}</span><span className="tasking-time" data-clock-pulse={clockPulse}><Clock3 size={16}/><b>{formatDuration(liveSeconds)}</b><small>active working time</small></span></div>
     </header>
     <div className="tasking-shell">
       <section className="tasking-heading"><div><span className="workspace-kicker">ASSIGNMENT #{data.assignment.id}</span><h1>{data.listing.title}</h1><p>{data.listing.organization} · {data.listing.category}</p></div><div className="tasking-heading-right"><span className="tasking-budget">Estimated worker earnings <b>{money(workerShareMinor, data.listing.currency)}</b></span>{hasConsent && isWritable && <button className="tasking-secondary" disabled={busy === 'pause'} onClick={() => data.workspace.tracking_state === 'running' ? void pauseSession() : void startSession('resume')}>{data.workspace.tracking_state === 'running' ? <><Pause size={15}/> Pause timer</> : <><Play size={15}/> Resume timer</>}</button>}</div></section>

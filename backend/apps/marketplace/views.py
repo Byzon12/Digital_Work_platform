@@ -10,6 +10,19 @@ from apps.finance.services import ensure_mock_funding
 from .models import Category, WorkListing
 from .serializers import CategorySerializer, WorkListingSerializer
 
+def discoverable(request):
+    from .proximity import coordinates, nearby
+    public = Q(status="open", escrow__status="held")
+    allowed = ~Q(work_mode="onsite")
+    if getattr(request.user, "account_type", None) == "worker" and "latitude" in request.query_params:
+        point = coordinates(request.query_params)
+        sites = WorkListing.objects.filter(public, work_mode="onsite",
+            latitude__range=(point[0] - .005, point[0] + .005))
+        allowed |= Q(pk__in=[pk for pk, lat, lon in sites.values_list("pk", "latitude", "longitude")
+                             if nearby(point, lat, lon)])
+    return public & allowed
+
+
 class CategoryListView(generics.ListAPIView):
     queryset = Category.objects.filter(is_active=True).order_by("name")
     serializer_class = CategorySerializer
@@ -25,10 +38,12 @@ class ListingListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         qs = WorkListing.objects.select_related("organization", "category", "created_by").annotate(application_count=Count("applications", distinct=True))
         if self.request.method == "GET" and not self.request.user.is_authenticated:
-            return qs.filter(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD).order_by("-created_at", "id")
+            return qs.filter(discoverable(self.request)).order_by("-created_at", "id")
         if self.request.method == "GET":
+            if self.request.query_params.get("work_mode") == "onsite" and "latitude" in self.request.query_params:
+                return qs.filter(discoverable(self.request)).order_by("-created_at", "id")
             return qs.filter(
-                Q(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD)
+                discoverable(self.request)
                 | Q(organization__memberships__user=self.request.user, organization__memberships__is_active=True)
                 | Q(applications__worker=self.request.user)
                 | Q(assignments__worker=self.request.user)
@@ -43,9 +58,9 @@ class ListingDetailView(generics.RetrieveUpdateAPIView):
         return [permissions.AllowAny()] if self.request.method == "GET" else [permissions.IsAuthenticated(), IsEmployerAccount()]
     def get_queryset(self):
         if not self.request.user.is_authenticated:
-            return WorkListing.objects.filter(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD).select_related("organization", "category").annotate(application_count=Count("applications", distinct=True))
+            return WorkListing.objects.filter(discoverable(self.request)).select_related("organization", "category").annotate(application_count=Count("applications", distinct=True))
         return WorkListing.objects.select_related("organization", "category").annotate(application_count=Count("applications", distinct=True)).filter(
-            Q(status=WorkListing.Status.OPEN, escrow__status=ListingEscrow.Status.HELD)
+            discoverable(self.request)
             | Q(organization__memberships__user=self.request.user, organization__memberships__is_active=True)
             | Q(applications__worker=self.request.user)
             | Q(assignments__worker=self.request.user)

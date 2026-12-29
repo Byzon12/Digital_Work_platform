@@ -6,5 +6,13 @@ export default defineConfig(({ mode }) => {
   if (mode === 'production' && !env.VITE_API_URL?.trim()) {
     throw new Error('VITE_API_URL must be set for a production web build.');
   }
-  return { plugins: [react()] };
+  return {
+    plugins: [react()],
+    server: {
+      // Docker Desktop bind mounts may not forward Windows file events.
+      watch: process.env.DWP_WATCH_POLLING === '1'
+        ? { usePolling: true, interval: 1000 }
+        : undefined,
+    },
+  };
 });

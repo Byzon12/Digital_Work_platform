@@ -1,0 +1,42 @@
+html[data-theme=dark] {
+  --night-page:#0c1424;
+  --night-panel:#172236;
+  --night-raised:#202f46;
+  --night-line:#384960;
+  --night-ink:#edf3ff;
+  --night-text:#ced9eb;
+  --night-muted:#a9bbd4;
+  --night-link:#92baff;
+  --night-blue:#1e3659;
+  --night-red:#482534;
+  --night-error:#ffa4ae;
+  --night-green:#113b35;
+  --night-success:#76dfbb;
+  --night-amber:#45331d;
+  --night-warning:#ffce80;
+  --night-violet:#342959;
+  --night-purple:#c6b5ff;
+  --ink:var(--night-ink);
+  --muted:var(--night-muted);
+  --line:var(--night-line);
+  --cream:var(--night-page);
+  --coral:var(--night-blue);
+}
+html[data-theme=dark] :is(input,select,textarea,option) {
+  color:var(--night-ink);
+  background-color:var(--night-page);
+  border-color:var(--night-line);
+}
+html[data-theme=dark] ::placeholder { color:#97abc6;opacity:1 }
+html[data-theme=dark] :focus-visible { outline:2px solid #94bfff; outline-offset:2px }
+button.theme-toggle {
+  display:inline-flex; align-items:center; justify-content:center;
+  flex:0 0 36px; width:36px; height:36px; padding:0;
+  color:var(--night-link,#214db1); background:var(--night-blue,#eff6ff);
+  border:1px solid var(--night-line,#d6e4ff); border-radius:50%; cursor:pointer
+}
+button.theme-toggle:hover { box-shadow:0 0 0 3px #498bff33 }
+.theme-failure { position:fixed; z-index:10000; top:68px; right:12px; max-width:300px; padding:12px; border:0; border-radius:10px; background:#8c2536; color:white }
+
+.login-card > .theme-toggle {float:right}
+.admin-topbar .theme-toggle {display:inline-flex}

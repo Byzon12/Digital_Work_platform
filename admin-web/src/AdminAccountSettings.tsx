@@ -7,7 +7,9 @@ type Preferences = { theme: 'system' | 'light' | 'dark'; language: 'en' | 'sw'; 
 type Account = { username: string; email: string; first_name: string; last_name: string; display_name: string; phone_number: string; preferences: Preferences };
 const defaults: Preferences = { theme: 'system', language: 'en', timezone: 'Africa/Nairobi', profile_visibility: 'platform', discoverable: true, notifications: { applications: true, assignments: true, messages: true, payments: true, product_updates: false } };
 
-async function accountRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
+import {setAppearance, useAppearanceChange} from './theme'
+
+export async function accountRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
   if (init.body) headers.set('Content-Type', 'application/json');
@@ -21,6 +23,7 @@ async function accountRequest<T>(path: string, token: string, init: RequestInit 
 export default function AdminAccountSettings({ token, onLogout }: { token: string; onLogout: () => void }) {
   const [account, setAccount] = useState<Account | null>(null);
   const [preferences, setPreferences] = useState<Preferences>(defaults);
+  useAppearanceChange(theme => setPreferences(prev => ({...prev, theme})))
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -44,7 +47,7 @@ export default function AdminAccountSettings({ token, onLogout }: { token: strin
   }
   async function savePreferences(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy('preferences'); setNotice(''); setError('');
-    try { const saved = await accountRequest<Account>('/me/', token, { method: 'PATCH', body: JSON.stringify({ preferences }) }); setPreferences({ ...defaults, ...saved.preferences, notifications: { ...defaults.notifications, ...saved.preferences.notifications } }); setNotice('Account preferences saved.'); }
+    try { const saved = await accountRequest<Account>('/me/', token, { method: 'PATCH', body: JSON.stringify({ preferences }) }); setAppearance(saved.preferences.theme); setPreferences({ ...defaults, ...saved.preferences, notifications: { ...defaults.notifications, ...saved.preferences.notifications } }); setNotice('Account preferences saved.'); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Preferences could not be saved.'); }
     finally { setBusy(''); }
   }

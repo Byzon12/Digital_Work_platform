@@ -60,6 +60,8 @@ class WorkListing(models.Model):
     currency = models.CharField(max_length=3, default="KES")
     access_mode = models.CharField(max_length=20, choices=AccessMode.choices, default=AccessMode.HYBRID)
     work_mode = models.CharField(max_length=12, choices=WorkMode.choices, default=WorkMode.REMOTE)
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
     location = models.CharField(max_length=180, blank=True)
     deadline = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)

@@ -1,14 +1,14 @@
 .dwp-brand-mark{display:block;width:36px;height:36px;flex:0 0 36px;object-fit:cover;border-radius:10px}
 .brand{gap:11px}
 .brand-copy{display:grid;gap:2px;letter-spacing:-.25px}
-.brand-copy b{color:#101a33;font-size:18px;font-weight:800;line-height:1}
-.brand-copy small{color:#64748b;font-size:8px;font-weight:600;letter-spacing:.3px}
-.landing-brand{display:flex;align-items:center;gap:8px;color:#101a33;font-size:15px;font-weight:800;letter-spacing:-.2px}
+.brand-copy b{color:var(--night-ink,#101a33);font-size:18px;font-weight:800;line-height:1}
+.brand-copy small{color:var(--night-muted,#64748b);font-size:8px;font-weight:600;letter-spacing:.3px}
+.landing-brand{display:flex;align-items:center;gap:8px;color:var(--night-ink,#101a33);font-size:15px;font-weight:800;letter-spacing:-.2px}
 .landing-brand-mark{width:29px;height:29px;object-fit:cover;border-radius:8px}
-.modal-brand{display:flex;align-items:center;gap:9px;color:#101a33}
+.modal-brand{display:flex;align-items:center;gap:9px;color:var(--night-ink,#101a33)}
 .modal-brand>span:last-child{display:grid;gap:2px}
 .modal-brand b{font-size:14px;font-weight:800}
-.modal-brand small{font-size:8px;color:#64748b;font-weight:600;letter-spacing:.2px}
+.modal-brand small{font-size:8px;color:var(--night-muted,#64748b);font-weight:600;letter-spacing:.2px}
 .workspace-dwp-mark{display:block;width:31px;height:31px;flex:0 0 31px;object-fit:cover;border-radius:8px}
 .workspace-dwp-name{font-weight:750}
 .workspace-brand{display:inline-flex;align-items:center;gap:8px}

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:geolocator/geolocator.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
@@ -68,12 +69,52 @@ class DwpBrandLockup extends StatelessWidget {
       );
 }
 
-class DigitalWorkPlatformApp extends StatelessWidget {
+class DigitalWorkPlatformApp extends StatefulWidget {
   const DigitalWorkPlatformApp({super.key});
+
+  @override
+  State<DigitalWorkPlatformApp> createState() => _DwpAppState();
+}
+
+class _DwpAppState extends State<DigitalWorkPlatformApp> {
+  ThemeMode mode = ThemeMode.system;
+  bool restored = false;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted && !restored)
+        setAppearance(prefs.getString('dwp.appearance') ?? 'system');
+    });
+  }
+
+  void setAppearance(String name) {
+    restored = true;
+    final next = ThemeMode.values
+        .firstWhere((m) => m.name == name, orElse: () => ThemeMode.system);
+    if (mode != next && mounted) setState(() => mode = next);
+  }
+
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'DWP · Digital Work Platform',
         debugShowCheckedModeBanner: false,
+        themeMode: mode,
+        darkTheme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+                  seedColor: primaryBlue, brightness: Brightness.dark)
+              .copyWith(
+            primary: const Color(0xFF94BAFF),
+            surface: const Color(0xFF182337),
+            surfaceContainer: const Color(0xFF20314B),
+            onSurface: const Color(0xFFEDF3FF),
+            onSurfaceVariant: const Color(0xFFBCCAE1),
+          ),
+          scaffoldBackgroundColor: const Color(0xFF0C1424),
+          fontFamily: 'Roboto',
+          useMaterial3: true,
+        ),
         theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: primaryBlue),
             scaffoldBackgroundColor: const Color(0xFFF8FAFC),
@@ -167,6 +208,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   String search = '';
   int tab = 0;
   bool workspaceLoading = false;
+  bool sessionExpired = false;
+  String? workspaceError;
+  int sessionGeneration = 0;
   bool employerMode = false;
   String paymentMode = 'unknown';
   String employerSection = 'Overview';
@@ -318,7 +362,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             ],
           ));
 
-  Future<void> _logout() async {
+  Future<void> _logout({bool expired = false}) async {
+    sessionGeneration++;
+    token = null;
     clientTelemetryTimer?.cancel();
     notificationsTimer?.cancel();
     notificationsTimer = null;
@@ -329,7 +375,19 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     await prefs.remove('refresh');
     if (!mounted) return;
     setState(() {
-      token = null;
+      sessionExpired = expired;
+      workspaceError = null;
+      userId = null;
+      wallets = [];
+      memberships = [];
+      ledger = [];
+      workerPerformance = null;
+      _syncVersion++;
+      listings.removeWhere(
+          (item) => item.mode == 'onsite' || item.status != 'open');
+      assignments = [];
+      applications = [];
+      submissions = [];
       tab = 0;
       employerMode = false;
       accountSettings = {};
@@ -379,6 +437,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             : 'Check your sign-in details and try again.');
       }
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      sessionGeneration++;
+      sessionExpired = false;
       token = body['access'] as String;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('access', token!);
@@ -465,6 +525,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       if (pair.statusCode >= 400)
         throw Exception('Account created. Please sign in to continue.');
       final body = jsonDecode(pair.body) as Map<String, dynamic>;
+      sessionGeneration++;
+      sessionExpired = false;
       token = body['access'] as String;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('access', token!);
@@ -480,6 +542,130 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
     }
+  }
+
+  Future<Map<String, double>> _location() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      throw LocationServiceDisabledException();
+    }
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      throw Exception(
+          'Allow DWP to use precise location while using the app. In app settings, choose Permissions > Location.');
+    }
+    final p = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 30)));
+    return {'latitude': p.latitude, 'longitude': p.longitude};
+  }
+
+  bool _locating = false;
+
+  Widget _nearbyButton() => OutlinedButton.icon(
+      onPressed: _locating ? null : _nearby,
+      icon: _locating
+          ? const SizedBox.square(
+              dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+          : const Icon(Icons.near_me),
+      label: Text(_locating
+          ? 'Finding your location...'
+          : 'Find on-site work within 500 m'));
+
+  Future<void> _nearby() async {
+    if (_locating || token == null || employerMode) return;
+    setState(() => _locating = true);
+    try {
+      final point = await _location();
+      final page = await _authorizedGet(
+          '/listings/?work_mode=onsite&latitude=${point["latitude"]}&longitude=${point["longitude"]}');
+      final sites = _results(page).map(Listing.fromJson).toList();
+      if (!mounted || token == null || employerMode) return;
+      setState(() => _locating = false);
+      final selected = await showModalBottomSheet<Listing>(
+          context: context,
+          showDragHandle: true,
+          useSafeArea: true,
+          builder: (sheet) => ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                  children: [
+                    Text('On-site work within 500 m',
+                        style: Theme.of(sheet).textTheme.titleLarge),
+                    const SizedBox(height: 12),
+                    if (sites.isEmpty)
+                      const Text(
+                          'No open jobs nearby. Only funded jobs approved by DWP appear here. Check again later.'),
+                    for (final item in sites)
+                      Card(
+                          child: ListTile(
+                              title: Text(item.title),
+                              subtitle: Text(
+                                  '${item.company} / ${item.pay}\n${item.description}'),
+                              trailing: const Text('Apply'),
+                              onTap: () => Navigator.pop(sheet, item))),
+                  ]));
+      if (mounted && selected != null) await _apply(selected);
+    } catch (e) {
+      if (!mounted) return;
+      final disabled = e is LocationServiceDisabledException;
+      final denied = e.toString().contains('Allow DWP');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(disabled
+              ? 'Turn on device location and retry.'
+              : e is TimeoutException
+                  ? 'Location timed out. Move outdoors and retry.'
+                  : e.toString()),
+          action: disabled || denied
+              ? SnackBarAction(
+                  label: 'Settings',
+                  onPressed: () {
+                    if (disabled) {
+                      Geolocator.openLocationSettings();
+                    } else {
+                      Geolocator.openAppSettings();
+                    }
+                  })
+              : null));
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  Future<void> _attendance(int id, int? session) async {
+    try {
+      await _authorizedJson('/assignments/$id/attendance/', 'POST', {
+        ...await _location(),
+        'action': session == null ? 'in' : 'out',
+        'session': session
+      });
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
+    }
+    if (mounted) await _loadWorkspace();
+  }
+
+  Widget _attendanceLog(Map<String, dynamic> job) {
+    String local(String value) =>
+        DateTime.parse(value).toLocal().toString().split('.').first;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(
+          'On-site / ${(job["active_time_seconds"] / 3600).toStringAsFixed(2)} completed hours'),
+      if (job['terms_snapshot']?['latitude'] != null)
+        Text(
+            'Workplace ${job["terms_snapshot"]["latitude"]}, ${job["terms_snapshot"]["longitude"]}'),
+      if (job['terms_snapshot']?['payment_model'] == 'hourly')
+        Text(
+            'KES ${job["terms_snapshot"]["hourly_rate_minor"] / 100} per hour, up to ${job["terms_snapshot"]["max_payable_hours"]} hours before platform fees'),
+      for (final s in job['attendance'])
+        Text(
+            '${local(s["started_at"])} to ${s["ended_at"] == null ? "Checked in" : local(s["ended_at"])}')
+    ]);
   }
 
   Future<void> _apply(Listing item) async {
@@ -593,6 +779,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           },
           body: jsonEncode({
             'listing': item.id,
+            if (item.mode == 'onsite') ...await _location(),
             'proposal': 'I am interested in this opportunity.',
             'available_devices': availableDevices
           }));
@@ -637,23 +824,35 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   }
 
   Future<dynamic> _authorizedGet(String path) async {
+    final sentToken = token;
+    final generation = sessionGeneration;
     var response = await http.get(Uri.parse('$apiBase$path'),
         headers: {'Authorization': 'Bearer $token'});
     if (response.statusCode == 401) {
-      final renewed = await _refreshAccessToken();
-      if (renewed != null)
+      final renewed = generation != sessionGeneration || token == null
+          ? null
+          : sentToken == token
+              ? await _refreshAccessToken()
+              : token;
+      if (renewed != null && generation == sessionGeneration) {
         response = await http.get(Uri.parse('$apiBase$path'),
             headers: {'Authorization': 'Bearer $renewed'});
+        if (response.statusCode == 401 && token == renewed) {
+          await _logout(expired: true);
+        }
+      }
     }
     if (response.statusCode >= 400)
       throw Exception(response.statusCode == 401
           ? 'Your session expired. Please sign in again.'
-          : 'Workspace request failed ($path, ${response.statusCode}).');
+          : 'Workspace request failed (${path.split('?').first}, ${response.statusCode}).');
     return jsonDecode(response.body);
   }
 
   Future<dynamic> _authorizedJson(
       String path, String method, Map<String, dynamic> body) async {
+    final sentToken = token;
+    final generation = sessionGeneration;
     final headers = {
       'Authorization': 'Bearer $token',
       'Content-Type': 'application/json'
@@ -663,12 +862,19 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     request.body = jsonEncode(body);
     var result = await http.Response.fromStream(await request.send());
     if (result.statusCode == 401) {
-      final renewed = await _refreshAccessToken();
-      if (renewed != null) {
+      final renewed = generation != sessionGeneration || token == null
+          ? null
+          : sentToken == token
+              ? await _refreshAccessToken()
+              : token;
+      if (renewed != null && generation == sessionGeneration) {
         final retry = http.Request(method, Uri.parse('$apiBase$path'));
         retry.headers.addAll({...headers, 'Authorization': 'Bearer $renewed'});
         retry.body = jsonEncode(body);
         result = await http.Response.fromStream(await retry.send());
+        if (result.statusCode == 401 && token == renewed) {
+          await _logout(expired: true);
+        }
       }
     }
     final decoded = result.body.isEmpty
@@ -744,11 +950,42 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     }
   }
 
+  void _applyAppearance(String choice) {
+    context.findAncestorStateOfType<_DwpAppState>()?.setAppearance(choice);
+    unawaited(SharedPreferences.getInstance()
+        .then((prefs) => prefs.setString('dwp.appearance', choice)));
+  }
+
+  bool changingTheme = false;
+  Future<void> _toggleAppearance() async {
+    if (changingTheme) return;
+    final next =
+        Theme.of(context).brightness == Brightness.dark ? 'light' : 'dark';
+    setState(() => changingTheme = true);
+    try {
+      if (token != null) {
+        await _authorizedJson('/me/', 'PATCH', {
+          'preferences': {'theme': next}
+        });
+      }
+      if (!mounted) return;
+      accountPreferences['theme'] = next;
+      _applyAppearance(next);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not save appearance. $e')));
+    } finally {
+      if (mounted) setState(() => changingTheme = false);
+    }
+  }
+
   Future<void> _saveAccountPreferences() async {
     setState(() => accountSettingsSaving = true);
     try {
       final saved = await _authorizedJson(
           '/me/', 'PATCH', {'preferences': accountPreferences});
+      if (mounted) _applyAppearance(saved['preferences']['theme'] as String);
       if (mounted)
         setState(() => accountSettings = saved as Map<String, dynamic>);
       if (mounted)
@@ -825,10 +1062,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           const SizedBox(height: 4),
           Text(
               'Manage your ${employerMode ? 'employer' : 'worker'} account, privacy, and sign-in security.',
-              style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 12)),
+              style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 12)),
           const SizedBox(height: 14),
           Card(
-              color: Colors.white,
+              color: Theme.of(context).colorScheme.surface,
               child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
@@ -875,7 +1114,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       ]))),
           const SizedBox(height: 10),
           Card(
-              color: Colors.white,
+              color: Theme.of(context).colorScheme.surface,
               child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
@@ -1002,7 +1241,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         Text(
                             'Delivery depends on notification channels being available.',
                             style: TextStyle(
-                                color: Colors.blueGrey.shade600, fontSize: 10)),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                                fontSize: 10)),
                         ...const {
                           'applications': 'Application updates',
                           'assignments': 'Task and project updates',
@@ -1038,7 +1280,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       ]))),
           const SizedBox(height: 10),
           Card(
-              color: Colors.white,
+              color: Theme.of(context).colorScheme.surface,
               child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
@@ -1054,7 +1296,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         Text(
                             'Changing your password signs out active sessions on your devices.',
                             style: TextStyle(
-                                color: Colors.blueGrey.shade600, fontSize: 10)),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                                fontSize: 10)),
                         const SizedBox(height: 12),
                         TextField(
                             controller: currentPasswordController,
@@ -1093,7 +1338,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       ]))),
           const SizedBox(height: 10),
           Card(
-              color: const Color(0xFFEFF6FF),
+              color: Theme.of(context).colorScheme.surfaceContainer,
               child: ListTile(
                   leading: const Icon(Icons.verified_user_outlined,
                       color: primaryBlue),
@@ -1109,12 +1354,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 
   Future<String?> _refreshAccessToken() async {
     if (refreshInFlight != null) return refreshInFlight;
+    final generation = sessionGeneration;
     final pending = () async {
       final prefs = await SharedPreferences.getInstance();
       final refresh = prefs.getString('refresh');
+      if (generation != sessionGeneration) return null;
       if (refresh == null) {
-        await prefs.remove('access');
-        token = null;
+        await _logout(expired: true);
         return null;
       }
       try {
@@ -1123,17 +1369,22 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'refresh': refresh}));
         if (response.statusCode >= 400) {
-          await prefs.remove('access');
-          await prefs.remove('refresh');
-          token = null;
+          if (generation == sessionGeneration &&
+              [400, 401, 403].contains(response.statusCode)) {
+            await _logout(expired: true);
+          }
           return null;
         }
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         final access = body['access'] as String;
-        token = access;
-        await prefs.setString('access', access);
-        if (body['refresh'] is String)
+        if (generation != sessionGeneration) return null;
+        if (body['refresh'] is String) {
           await prefs.setString('refresh', body['refresh'] as String);
+        }
+        if (generation != sessionGeneration) return null;
+        await prefs.setString('access', access);
+        if (generation != sessionGeneration) return null;
+        token = access;
         return access;
       } catch (_) {
         return null;
@@ -1150,12 +1401,46 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   List<Map<String, dynamic>> _results(dynamic value) =>
       ((value as Map<String, dynamic>)['results'] as List)
           .cast<Map<String, dynamic>>();
-  Future<void> _loadWorkspace() async {
-    if (token == null) return;
-    setState(() => workspaceLoading = true);
+  int _syncVersion = 0;
+
+  Future<void> _syncWork() async {
+    if (workspaceLoading || token == null) return;
+    final version = ++_syncVersion;
     try {
+      final data = await Future.wait([
+        _authorizedGet('/assignments/'),
+        _authorizedGet('/applications/'),
+        _authorizedGet('/submissions/'),
+      ]);
+      if (!mounted || token == null || version != _syncVersion) return;
+      setState(() {
+        assignments = _results(data[0]);
+        applications = _results(data[1]);
+        submissions = _results(data[2]);
+      });
+    } catch (_) {
+      // Retain the last successful snapshot until the next refresh.
+    }
+  }
+
+  Future<void> _loadWorkspace() async {
+    _syncVersion++;
+    if (token == null) return;
+    final generation = sessionGeneration;
+    setState(() {
+      workspaceLoading = true;
+      workspaceError = null;
+    });
+    try {
+      final account = await _authorizedGet('/me/');
+      if (!mounted || generation != sessionGeneration) return;
+      final appearance = account['preferences']?['theme'];
+      if (appearance is String && !changingTheme) {
+        accountPreferences['theme'] = appearance;
+        _applyAppearance(appearance);
+      }
       final values = await Future.wait([
-        _authorizedGet('/me/'),
+        Future.value(account),
         _authorizedGet('/applications/'),
         _authorizedGet('/assignments/'),
         _authorizedGet('/wallet/'),
@@ -1165,7 +1450,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         _authorizedGet('/ledger/?scope=organization'),
         _authorizedGet('/submissions/')
       ]);
-      if (!mounted) return;
+      if (!mounted || generation != sessionGeneration) return;
       setState(() {
         userId = values[0]['id'] as int?;
         employerMode = values[0]['account_type'] == 'employer';
@@ -1181,11 +1466,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       unawaited(_refreshNotifications());
       if (!employerMode) unawaited(_refreshWorkerPerformance());
       notificationsTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+        unawaited(_syncWork());
         unawaited(_refreshNotifications());
         if (!employerMode) unawaited(_refreshWorkerPerformance());
       });
       _startClientTelemetry();
     } catch (e) {
+      if (!mounted || generation != sessionGeneration) return;
+      setState(() => workspaceError = e.toString());
       unawaited(_sendClientTelemetry(
           eventType: 'error', errorType: e.runtimeType.toString()));
       if (mounted)
@@ -1273,8 +1561,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                     item['created_at'] as String? ?? '');
                                 return Card(
                                     color: isRead
-                                        ? Colors.white
-                                        : const Color(0xFFEFF6FF),
+                                        ? Theme.of(context).colorScheme.surface
+                                        : Theme.of(context)
+                                            .colorScheme
+                                            .surfaceContainer,
                                     child: ListTile(
                                         leading: Icon(
                                             item['category'] == 'payments'
@@ -1739,7 +2029,27 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     await _loadWorkspace();
   }
 
-  Future<void> _createWork() async {
+  Widget _localWorkAction() => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: FilledButton.icon(
+          icon: const Icon(Icons.add_location_alt_outlined),
+          label: const Text('Post hyperlocal work'),
+          onPressed: () => _createWork(initialMode: 'onsite'),
+        ),
+      );
+
+  Future<void> _createWork({String initialMode = 'remote'}) async {
+    if (!employerMode || token == null) return;
+    try {
+      await _showWorkForm(initialMode);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not complete the post. $e')));
+    }
+  }
+
+  Future<void> _showWorkForm(String initialMode) async {
     var orgs = memberships
         .where((m) =>
             m['is_active'] == true && ['owner', 'manager'].contains(m['role']))
@@ -1796,10 +2106,18 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     }
     final cats = await _authorizedGet('/categories/');
     final categories = (cats as Map<String, dynamic>)['results'] as List;
-    if (categories.isEmpty || !mounted) return;
+    if (!mounted) return;
+    if (categories.isEmpty)
+      throw Exception('No work categories are available.');
     final title = TextEditingController();
     final description = TextEditingController();
     final pay = TextEditingController();
+    var workMode = initialMode;
+    bool findingSite = false;
+    String? siteError;
+    Map<String, double> point = {};
+    bool hourly = false;
+    final hours = TextEditingController(text: '1');
     final payerPhone = TextEditingController();
     final deviceModes = <String, String>{};
     List<String> devicesInGroup(String group) => deviceModes.entries
@@ -1831,10 +2149,53 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         context: context,
         builder: (context) => StatefulBuilder(
             builder: (context, setDialog) => AlertDialog(
-                    title: const Text('Post work'),
+                    title: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text(workMode == 'onsite'
+                          ? 'Post hyperlocal work'
+                          : 'Post work'),
+                      if (findingSite) const LinearProgressIndicator(),
+                      if (siteError != null)
+                        Text(siteError!,
+                            style: const TextStyle(
+                                color: Colors.red, fontSize: 13)),
+                    ]),
                     content: SingleChildScrollView(
                         child:
                             Column(mainAxisSize: MainAxisSize.min, children: [
+                      DropdownButtonFormField<String>(
+                        initialValue: workMode,
+                        isExpanded: true,
+                        decoration:
+                            const InputDecoration(labelText: 'Work mode'),
+                        items: const [
+                          DropdownMenuItem(
+                              value: 'onsite',
+                              child: Text('Hyperlocal (on-site)')),
+                          DropdownMenuItem(
+                              value: 'hybrid', child: Text('Hybrid')),
+                          DropdownMenuItem(
+                              value: 'remote', child: Text('Remote')),
+                        ],
+                        onChanged: findingSite
+                            ? null
+                            : (mode) {
+                                if (mode == null) return;
+                                setDialog(() {
+                                  workMode = mode;
+                                  point = {};
+                                  siteError = null;
+                                });
+                              },
+                      ),
+                      Padding(
+                          padding: const EdgeInsets.only(top: 8, bottom: 12),
+                          child: Text(
+                              workMode == 'onsite'
+                                  ? 'Post at the workplace. Workers within 500 m can apply after funding and approval.'
+                                  : workMode == 'hybrid'
+                                      ? 'Combine remote and in-person work. Use the web workspace for digital tasks.'
+                                      : 'Workers complete digital tasks on the web.',
+                              style: const TextStyle(fontSize: 13))),
                       TextField(
                           controller: title,
                           decoration:
@@ -1847,8 +2208,21 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       TextField(
                           controller: pay,
                           keyboardType: TextInputType.number,
-                          decoration:
-                              const InputDecoration(labelText: 'Pay (KES)')),
+                          decoration: InputDecoration(
+                              labelText: workMode == 'onsite' && hourly
+                                  ? 'Hourly rate (KES)'
+                                  : 'Pay (KES)')),
+                      if (workMode == 'onsite')
+                        SwitchListTile(
+                            title: const Text('Pay by attendance'),
+                            value: hourly,
+                            onChanged: (v) => setDialog(() => hourly = v)),
+                      if (workMode == 'onsite' && hourly)
+                        TextField(
+                            controller: hours,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                                labelText: 'Maximum payable hours')),
                       if (paymentMode == 'mock')
                         const Padding(
                             padding: EdgeInsets.symmetric(vertical: 8),
@@ -1953,50 +2327,85 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           onPressed: () => Navigator.pop(context),
                           child: const Text('Cancel')),
                       FilledButton(
-                          onPressed: invalidAlternativeGroup()
+                          onPressed: invalidAlternativeGroup() || findingSite
                               ? null
-                              : () => Navigator.pop(context, [
-                                    title.text,
-                                    description.text,
-                                    pay.text,
-                                    organization,
-                                    category,
-                                    payerPhone.text.trim(),
-                                    buildDeviceRequirements()
-                                  ]),
+                              : () async {
+                                  if (title.text.trim().isEmpty ||
+                                      description.text.trim().isEmpty ||
+                                      (double.tryParse(pay.text) ?? 0) <= 0 ||
+                                      (workMode == 'onsite' &&
+                                          hourly &&
+                                          (double.tryParse(hours.text) ?? 0) <=
+                                              0)) {
+                                    setDialog(() => siteError =
+                                        'Enter a title, description, positive pay and valid hours.');
+                                    return;
+                                  }
+                                  if (workMode == 'onsite') {
+                                    setDialog(() {
+                                      findingSite = true;
+                                      siteError = null;
+                                    });
+                                    try {
+                                      point = await _location();
+                                    } catch (e) {
+                                      if (context.mounted)
+                                        setDialog(() {
+                                          findingSite = false;
+                                          siteError = e.toString();
+                                        });
+                                      return;
+                                    }
+                                  }
+                                  if (context.mounted)
+                                    Navigator.pop(context, [
+                                      title.text,
+                                      description.text,
+                                      pay.text,
+                                      organization,
+                                      category,
+                                      payerPhone.text.trim(),
+                                      buildDeviceRequirements()
+                                    ]);
+                                },
                           child: Text(paymentMode == 'mock'
                               ? 'Create and reserve mock budget'
                               : 'Create work'))
                     ])));
     if (values == null || values[0].toString().trim().isEmpty || !mounted)
       return;
-    final response = await http.post(Uri.parse('$apiBase/listings/'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token'
-        },
-        body: jsonEncode({
-          'organization': values[3],
-          'category': values[4],
-          'title': values[0],
-          'description': values[1],
-          'requirements': '',
-          'device_requirements': values[6],
-          'compensation_minor':
+    late final Map<String, dynamic> createdListing;
+    try {
+      createdListing = await _authorizedJson('/listings/', 'POST', {
+        'organization': values[3],
+        'category': values[4],
+        'title': values[0],
+        'description': values[1],
+        'requirements': '',
+        'device_requirements': values[6],
+        'compensation_minor':
+            ((double.tryParse(values[2].toString()) ?? 0) * 100).round(),
+        'currency': 'KES',
+        'access_mode': workMode == 'onsite' ? 'application' : 'hybrid',
+        'work_mode': workMode,
+        ...point,
+        if (workMode == 'onsite' && hourly) ...{
+          'payment_model': 'hourly',
+          'hourly_rate_minor':
               ((double.tryParse(values[2].toString()) ?? 0) * 100).round(),
-          'currency': 'KES',
-          'access_mode': 'hybrid',
-          'work_mode': 'remote',
-          'location': '',
-          'status': 'draft'
-        }));
-    if (!mounted) return;
-    if (response.statusCode >= 400) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not create the work post.')));
+          'estimated_duration_hours': hours.text,
+          'max_payable_hours': hours.text,
+        },
+        'location': '',
+        'status': 'draft'
+      }) as Map<String, dynamic>;
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not post work. $e')));
       return;
     }
-    final createdListing = jsonDecode(response.body) as Map<String, dynamic>;
+    if (!mounted) return;
     final funded = await http.post(
         Uri.parse('$apiBase/listings/${createdListing['id']}/fund/'),
         headers: {
@@ -2101,6 +2510,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     }
     if (workspaceLoading)
       return const Center(child: CircularProgressIndicator());
+    if (workspaceError != null) {
+      return Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(workspaceError!, textAlign: TextAlign.center),
+        FilledButton(
+            onPressed: _loadWorkspace, child: const Text('Retry workspace')),
+      ]));
+    }
     final canManage = memberships.any((m) =>
         m['is_active'] == true && ['owner', 'manager'].contains(m['role']));
     final ownAssignments =
@@ -2179,8 +2596,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     decimalDigits: 2)
                 .format((w['balance_minor'] as int) / 100))
             .join('  ·  ');
-    final openListings =
-        listings.where((l) => l.status == 'open').take(3).toList();
+    final openListings = listings.where((l) => l.status == 'open').toList();
     final isWorkerOverview = tab == 1 && !employerMode;
     final pageTitle = employerMode
         ? 'Employer dashboard'
@@ -2258,7 +2674,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                   Expanded(child: _metric('Accuracy', accuracyLabel))
                 ]),
                 Card(
-                    color: Colors.white,
+                    color: Theme.of(context).colorScheme.surface,
                     child: ListTile(
                         leading: const Icon(Icons.verified_outlined,
                             color: primaryBlue),
@@ -2266,16 +2682,17 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         subtitle: Text(
                             '$reviewedTasks finalized reviews · $revisionCount revisions · $rejectionCount rejections'),
                         trailing: Text(accuracyLabel,
-                            style: const TextStyle(
-                                color: primaryBlue,
+                            style: TextStyle(
+                                color: Theme.of(context).colorScheme.primary,
                                 fontWeight: FontWeight.w800)))),
                 _sectionTitle('Recommended opportunities'),
+                _nearbyButton(),
                 if (openListings.isEmpty)
                   _emptyCard('No opportunities yet',
                       'New opportunities will show here when employers publish work.')
                 else
                   ...openListings.map((item) => Card(
-                      color: Colors.white,
+                      color: Theme.of(context).colorScheme.surface,
                       child: ListTile(
                           contentPadding: const EdgeInsets.symmetric(
                               horizontal: 11, vertical: 1),
@@ -2288,15 +2705,16 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   fontSize: 12, fontWeight: FontWeight.w600)),
-                          subtitle: Text(
-                              _deviceRequirementSummary(item).isEmpty
-                                  ? item.company
-                                  : '${item.company}\n${_deviceRequirementSummary(item)}',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11)),
+                          subtitle:
+                              Text(_deviceRequirementSummary(item).isEmpty ? item.company : '${item.company}\n${_deviceRequirementSummary(item)}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11)),
                           trailing: Text(item.pay,
-                              style: const TextStyle(fontSize: 11, color: primaryBlue, fontWeight: FontWeight.w600)),
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  color: Theme.of(context).colorScheme.primary,
+                                  fontWeight: FontWeight.w600)),
                           onTap: () => _apply(item)))),
                 _sectionTitle('Earnings overview'),
                 _earningsChart(),
@@ -2324,7 +2742,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 ? 'Paid · ${a['payment_reference'] ?? ''}'
                                 : 'Not due';
                     return Card(
-                        color: Colors.white,
+                        color: Theme.of(context).colorScheme.surface,
                         child: Padding(
                             padding: const EdgeInsets.all(12),
                             child: Column(
@@ -2337,16 +2755,20 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                   if ((item?.description ?? '').isNotEmpty) ...[
                                     const SizedBox(height: 8),
                                     Text(item!.description,
-                                        style: const TextStyle(
-                                            color: Colors.black87,
+                                        style: TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface,
                                             fontSize: 13)),
                                   ],
                                   if ((item?.requirements ?? '')
                                       .isNotEmpty) ...[
                                     const SizedBox(height: 8),
                                     Text('Requirements: ${item!.requirements}',
-                                        style: const TextStyle(
-                                            color: Colors.black87,
+                                        style: TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface,
                                             fontSize: 12)),
                                   ],
                                   Text('Payment: $paymentStatus'),
@@ -2359,8 +2781,38 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                         true)
                                       Text(latest['deliverable_url'] as String)
                                   ],
+                                  if (a['work_mode'] == 'onsite')
+                                    _attendanceLog(a),
+                                  if (latest?['review'] != null)
+                                    Text(
+                                        '${latest!["review"]["quality_score"]}% / ${latest["review"]["feedback"]}'),
                                   if (['active', 'revision']
-                                      .contains(a['status']))
+                                          .contains(a['status']) &&
+                                      a['work_mode'] != 'onsite')
+                                    const Text(
+                                        'Open the DWP web workspace for digital tasks.'),
+                                  if (['active', 'revision']
+                                          .contains(a['status']) &&
+                                      a['work_mode'] == 'onsite')
+                                    Builder(builder: (_) {
+                                      final active = (a['attendance'] as List)
+                                          .where((s) => s['ended_at'] == null);
+                                      return FilledButton(
+                                          onPressed: () => _attendance(
+                                              a['id'],
+                                              active.isEmpty
+                                                  ? null
+                                                  : active.first['id']),
+                                          child: Text(active.isEmpty
+                                              ? 'Accept terms and check in'
+                                              : 'Check out'));
+                                    }),
+                                  if (['active', 'revision']
+                                          .contains(a['status']) &&
+                                      a['work_mode'] == 'onsite' &&
+                                      a['active_time_seconds'] > 0 &&
+                                      (a['attendance'] as List)
+                                          .every((s) => s['ended_at'] != null))
                                     Align(
                                         alignment: Alignment.centerRight,
                                         child: TextButton.icon(
@@ -2387,7 +2839,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         (assignment) => assignment['listing'] == a['listing'],
                         orElse: () => <String, dynamic>{});
                     return Card(
-                        color: Colors.white,
+                        color: Theme.of(context).colorScheme.surface,
                         child: Padding(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 7),
@@ -2449,9 +2901,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               decimalDigits: 2)
                           .format((entry['credit_minor'] as int) / 100))),
               ] else if (employerMode) ...[
+                if (employerSection == 'Overview' ||
+                    employerSection == 'Projects')
+                  _localWorkAction(),
                 if (!canManage)
                   Card(
-                      color: const Color(0xFFEFF6FF),
+                      color: Theme.of(context).colorScheme.surfaceContainer,
                       child: Padding(
                           padding: const EdgeInsets.all(14),
                           child: Column(
@@ -2547,7 +3002,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     ...pending.take(5).map((a) {
                       final item = findListing(a['listing']);
                       return Card(
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.surface,
                           child: Padding(
                               padding: const EdgeInsets.all(12),
                               child: Column(
@@ -2560,7 +3015,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                             fontWeight: FontWeight.bold)),
                                     Text('Worker #${a['worker']}',
                                         style: TextStyle(
-                                            color: Colors.blueGrey.shade600,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant,
                                             fontSize: 12)),
                                     Row(children: [
                                       OutlinedButton.icon(
@@ -2627,7 +3084,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     ...employerApps.map((a) {
                       final item = findListing(a['listing']);
                       return Card(
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.surface,
                           child: ListTile(
                               title: Text(item?.title ??
                                   'Opportunity #${a['listing']}'),
@@ -2657,7 +3114,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                   : best);
                       final reviewBusy = reviewSubmitting.contains(a['id']);
                       return Card(
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.surface,
                           child: Padding(
                               padding: const EdgeInsets.all(12),
                               child: Column(
@@ -2668,6 +3125,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                         style: const TextStyle(
                                             fontWeight: FontWeight.w700)),
                                     Text('Worker #${a['worker']}'),
+                                    if (a['work_mode'] == 'onsite')
+                                      _attendanceLog(a),
                                     if (latest != null) ...[
                                       const SizedBox(height: 6),
                                       Text(latest['message'] as String),
@@ -2735,7 +3194,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               app['status'] == 'pending')
                           .toList();
                       return Card(
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.surface,
                           child: Padding(
                               padding: const EdgeInsets.all(12),
                               child: Column(
@@ -2857,7 +3316,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               ? 'Payout failed'
                               : 'Paid · ${a['payment_reference'] ?? ''}';
                       return Card(
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.surface,
                           child: ListTile(
                               title:
                                   Text(item?.title ?? 'Assignment #${a['id']}'),
@@ -2946,8 +3405,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               top: Radius.circular(5)))),
                   const SizedBox(height: 5),
                   Text(['M', 'T', 'W', 'T', 'F', 'S', 'S'][days[i].weekday - 1],
-                      style:
-                          const TextStyle(fontSize: 9, color: Colors.blueGrey)),
+                      style: TextStyle(fontSize: 9, color: Colors.blueGrey)),
                 ],
               ),
             ),
@@ -2958,14 +3416,15 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   }
 
   Widget _metric(String title, String value) => Card(
-      color: Colors.white,
+      color: Theme.of(context).colorScheme.surface,
       child: Padding(
           padding: const EdgeInsets.all(15),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(title,
-                style:
-                    TextStyle(color: Colors.blueGrey.shade600, fontSize: 12)),
+                style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 12)),
             const SizedBox(height: 6),
             Text(value,
                 style:
@@ -2976,7 +3435,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       child: Text(title,
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)));
   Widget _emptyCard(String title, String body) => Card(
-      color: Colors.white,
+      color: Theme.of(context).colorScheme.surface,
       child: Padding(
           padding: const EdgeInsets.all(16),
           child:
@@ -2984,10 +3443,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 5),
             Text(body,
-                style: TextStyle(color: Colors.blueGrey.shade600, height: 1.4))
+                style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    height: 1.4))
           ])));
   Widget _workCard(String title, String subtitle, String status) => Card(
-      color: Colors.white,
+      color: Theme.of(context).colorScheme.surface,
       child: ListTile(
           leading: const CircleAvatar(
               backgroundColor: Color(0xFFDBEAFE),
@@ -3009,8 +3470,6 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             .toLowerCase()
             .contains(search.toLowerCase()))
         .toList();
-    final employerAccess = memberships.any((m) =>
-        m['is_active'] == true && ['owner', 'manager'].contains(m['role']));
     const categoryData = <(String, IconData)>[
       ('AI & Data', Icons.psychology_outlined),
       ('Development', Icons.code_rounded),
@@ -3049,7 +3508,16 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             ),
           ]),
           actions: [
-            if (tab == 0)
+            IconButton(
+              tooltip: Theme.of(context).brightness == Brightness.dark
+                  ? 'Use light mode'
+                  : 'Use dark mode',
+              onPressed: changingTheme ? null : _toggleAppearance,
+              icon: Icon(Theme.of(context).brightness == Brightness.dark
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined),
+            ),
+            if (tab == 0 && MediaQuery.sizeOf(context).width >= 440)
               TextButton(
                   onPressed: () {
                     final target = opportunitiesKey.currentContext;
@@ -3083,12 +3551,32 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           ? RefreshIndicator(
               onRefresh: _load,
               child: CustomScrollView(slivers: [
+                if (sessionExpired && token == null)
+                  SliverToBoxAdapter(
+                      child: ListTile(
+                    title: const Text('Your session expired'),
+                    subtitle: const Text(
+                        'Sign in again to see nearby jobs and your workspace.'),
+                    trailing: FilledButton(
+                        onPressed: _login, child: const Text('Sign in again')),
+                  )),
+                if (token != null && employerMode)
+                  SliverToBoxAdapter(
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: _localWorkAction())),
+                if (token != null && !employerMode)
+                  SliverToBoxAdapter(
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: _nearbyButton())),
                 SliverToBoxAdapter(
                     child: Container(
                         margin: const EdgeInsets.fromLTRB(12, 10, 12, 12),
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
-                            color: const Color(0xFFEFF6FF),
+                            color:
+                                Theme.of(context).colorScheme.surfaceContainer,
                             borderRadius: BorderRadius.circular(12)),
                         child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3109,7 +3597,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               Text(
                                   'Connect with global opportunities, find skilled talent and get work done seamlessly.',
                                   style: TextStyle(
-                                      color: Colors.blueGrey.shade700,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
                                       height: 1.45,
                                       fontSize: 12)),
                               const SizedBox(height: 13),
@@ -3179,7 +3669,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               itemBuilder: (context, index) {
                                 final item = categoryData[index];
                                 return Material(
-                                    color: Colors.white,
+                                    color:
+                                        Theme.of(context).colorScheme.surface,
                                     borderRadius: BorderRadius.circular(8),
                                     child: InkWell(
                                         borderRadius: BorderRadius.circular(8),
@@ -3226,17 +3717,22 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                       hintText: 'Role, skill, or company',
                                       prefixIcon: const Icon(Icons.search),
                                       filled: true,
-                                      fillColor: Colors.white,
+                                      fillColor:
+                                          Theme.of(context).colorScheme.surface,
                                       border: OutlineInputBorder(
                                           borderRadius:
                                               BorderRadius.circular(10),
                                           borderSide: BorderSide(
-                                              color: Colors.grey.shade200)),
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .outlineVariant)),
                                       enabledBorder: OutlineInputBorder(
                                           borderRadius:
                                               BorderRadius.circular(10),
                                           borderSide: BorderSide(
-                                              color: Colors.grey.shade200)))),
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .outlineVariant)))),
                               const SizedBox(height: 15),
                               Text('${visible.length} opportunities to explore',
                                   key: opportunitiesKey,
@@ -3276,12 +3772,15 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                             return Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
                                 child: Card(
-                                    color: Colors.white,
+                                    color:
+                                        Theme.of(context).colorScheme.surface,
                                     elevation: 0,
                                     shape: RoundedRectangleBorder(
                                         borderRadius: BorderRadius.circular(12),
                                         side: BorderSide(
-                                            color: Colors.grey.shade200)),
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .outlineVariant)),
                                     child: Padding(
                                         padding: const EdgeInsets.all(16),
                                         child: Column(
@@ -3323,8 +3822,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                                   overflow:
                                                       TextOverflow.ellipsis,
                                                   style: TextStyle(
-                                                      color:
-                                                          Colors.grey.shade700,
+                                                      color: Theme.of(context)
+                                                          .colorScheme
+                                                          .onSurfaceVariant,
                                                       height: 1.4,
                                                       fontSize: 12)),
                                               if (_deviceRequirementSummary(
@@ -3346,9 +3846,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                                           child: Text(
                                                               _deviceRequirementSummary(
                                                                   item),
-                                                              style: const TextStyle(
-                                                                  color:
-                                                                      primaryBlue,
+                                                              style: TextStyle(
+                                                                  color: Theme.of(
+                                                                          context)
+                                                                      .colorScheme
+                                                                      .primary,
                                                                   fontSize:
                                                                       11)))
                                                     ])
@@ -3357,8 +3859,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                               Row(children: [
                                                 Icon(Icons.public,
                                                     size: 15,
-                                                    color:
-                                                        Colors.grey.shade600),
+                                                    color: Theme.of(context)
+                                                        .colorScheme
+                                                        .onSurfaceVariant),
                                                 const SizedBox(width: 5),
                                                 Text(item.mode,
                                                     style: TextStyle(
@@ -3367,10 +3870,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                                         fontSize: 11)),
                                                 const Spacer(),
                                                 Text(item.pay,
-                                                    style: const TextStyle(
+                                                    style: TextStyle(
                                                         fontWeight:
                                                             FontWeight.bold,
-                                                        color: primaryBlue))
+                                                        color: Theme.of(context)
+                                                            .colorScheme
+                                                            .primary))
                                               ]),
                                               const SizedBox(height: 13),
                                               SizedBox(

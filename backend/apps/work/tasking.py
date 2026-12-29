@@ -66,7 +66,7 @@ def release_tasking_lease(assignment_id, session_id):
 
 
 def worker_assignment(request, pk, *, lock=False):
-    query = Assignment.objects.filter(worker=request.user).select_related(
+    query = Assignment.objects.filter(worker=request.user).exclude(listing__work_mode="onsite").select_related(
         "listing__organization", "listing__category", "worker"
     )
     if lock:

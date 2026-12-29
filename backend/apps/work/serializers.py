@@ -51,6 +51,9 @@ class ApplicationSerializer(serializers.ModelSerializer):
                 listing = WorkListing.objects.select_for_update().get(pk=validated_data["listing"].pk)
                 if listing.status != WorkListing.Status.OPEN:
                     raise serializers.ValidationError({"listing": "This listing is no longer accepting applications."})
+                if listing.work_mode == "onsite":
+                    from apps.marketplace.proximity import require_nearby
+                    require_nearby(self.initial_data, listing)
                 if listing.max_applicants is not None:
                     existing = Application.objects.filter(listing=listing).count()
                     if existing >= listing.max_applicants:
@@ -81,6 +84,13 @@ class ApplicationSerializer(serializers.ModelSerializer):
             raise
 
 class AssignmentSerializer(serializers.ModelSerializer):
+    work_mode = serializers.CharField(source="listing.work_mode", read_only=True)
+    attendance = serializers.SerializerMethodField()
+
+    def get_attendance(self, job):
+        return [{"id": s.pk, "started_at": s.started_at, "ended_at": s.ended_at}
+                for s in job.attendance.all()] if job.listing.work_mode == "onsite" else []
+
     worker_available_devices = serializers.ListField(child=serializers.CharField(), required=False, write_only=True)
     worker_amount_minor = serializers.SerializerMethodField()
     platform_fee_minor = serializers.SerializerMethodField()
@@ -92,7 +102,7 @@ class AssignmentSerializer(serializers.ModelSerializer):
     return_case = serializers.SerializerMethodField()
     class Meta:
         model = Assignment
-        fields = ["id", "listing", "worker", "assigned_by", "application", "worker_available_devices", "status", "payment_status", "payment_reference", "payment_mode", "worker_amount_minor", "platform_fee_minor", "terms_snapshot", "payout_phone", "consent_status", "active_time_seconds", "return_reason", "return_case", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
+        fields = ["id", "listing", "worker", "assigned_by", "application", "worker_available_devices", "work_mode", "attendance", "status", "payment_status", "payment_reference", "payment_mode", "worker_amount_minor", "platform_fee_minor", "terms_snapshot", "payout_phone", "consent_status", "active_time_seconds", "return_reason", "return_case", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
         read_only_fields = ["id", "assigned_by", "status", "payment_status", "payment_reference", "terms_snapshot", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
 
     def get_worker_amount_minor(self, assignment):
@@ -124,6 +134,9 @@ class AssignmentSerializer(serializers.ModelSerializer):
         return state.consent_status if state else TaskingWorkspace.ConsentStatus.PENDING
 
     def get_active_time_seconds(self, assignment):
+        if assignment.listing.work_mode == "onsite":
+            from .attendance import seconds
+            return seconds(assignment)
         state = self._tasking(assignment)
         return state.active_time_seconds if state else 0
 
@@ -139,6 +152,8 @@ class AssignmentSerializer(serializers.ModelSerializer):
         return ReturnedWorkCaseSerializer(case, context=self.context).data
     def validate(self, attrs):
         listing = attrs["listing"]
+        if listing.work_mode == "onsite":
+            raise serializers.ValidationError("Accept a nearby worker's application to assign on-site work.")
         user = self.context["request"].user
         if not Membership.objects.filter(organization=listing.organization, user=user, is_active=True, role__in=[Membership.Role.OWNER, Membership.Role.MANAGER]).exists():
             raise serializers.ValidationError("Only organization owners and managers can assign work.")
@@ -206,7 +221,7 @@ class SubmissionSerializer(serializers.ModelSerializer):
             consented = assignment.tasking.consent_status == TaskingWorkspace.ConsentStatus.ACCEPTED
         except TaskingWorkspace.DoesNotExist:
             consented = False
-        if not consented:
+        if not consented and assignment.listing.work_mode != "onsite":
             raise serializers.ValidationError("Accept the task consent before submitting work.")
         return assignment
 

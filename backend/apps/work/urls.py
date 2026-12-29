@@ -2,7 +2,10 @@ from django.urls import path
 from .views import ApplicationDecisionView, ApplicationListCreateView, AssignmentHistoryView, AssignmentListCreateView, AssignmentPaymentView, AssignmentReviewView, ReturnedWorkActionView, ReturnedWorkListView, ReturnedWorkRespondView, SubmissionListCreateView, WorkerPerformanceView
 from .tasking import AssignmentTaskingView, TaskingAttachmentDownloadView, TaskingAttachmentUploadView, TaskingConsentView, TaskingDraftView, TaskingReturnView, TaskingSessionView
 
+from .attendance import AttendanceView
+
 urlpatterns = [
+    path("assignments/<int:pk>/attendance/", AttendanceView.as_view()),
     path("applications/", ApplicationListCreateView.as_view()),
     path("applications/<int:pk>/decision/", ApplicationDecisionView.as_view()),
     path("assignments/", AssignmentListCreateView.as_view()),

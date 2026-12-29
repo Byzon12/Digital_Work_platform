@@ -3,12 +3,12 @@
 .hr-sidebar-attendance-top{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:7px}
 .hr-sidebar-attendance-label{padding:0;border:0;background:transparent;color:#e9edf6;text-align:left;font-size:9px;font-weight:700}
 .hr-sidebar-timer{color:#fff;font-size:12px;font-variant-numeric:tabular-nums;letter-spacing:.3px}
-.hr-sidebar-pay{display:flex;align-items:baseline;justify-content:space-between;gap:5px;color:#90a0ba;font-size:8px}
-.hr-sidebar-pay b{color:#79d9a8;font-size:11px;white-space:nowrap}
+.hr-sidebar-pay{display:flex;align-items:baseline;justify-content:space-between;gap:5px;color:var(--night-muted,#90a0ba);font-size:8px}
+.hr-sidebar-pay b{color:var(--night-success,#79d9a8);font-size:11px;white-space:nowrap}
 .hr-sidebar-actions{display:grid;grid-template-columns:1fr auto;gap:5px}
 .hr-sidebar-action{min-height:27px;padding:0 8px;border:1px solid #3a4966;border-radius:5px;background:#263550;color:#d7e0f2;font-size:9px;font-weight:650}
 .hr-sidebar-action.primary{border-color:#315fdf;background:#315fdf;color:#fff}
-.hr-sidebar-attendance-note{color:#a6b5cd;font-size:8px}
-.hr-sidebar-attendance-error{padding:0;border:0;background:transparent;color:#ffb1b8;text-align:left;font-size:8px}
-.hr-attendance-clock>div:first-child>small{margin-top:2px;color:#768299;font-size:9px}
-.hr-attendance-clock>div:first-child>small strong{color:#218d5e;font-size:10px}
+.hr-sidebar-attendance-note{color:var(--night-muted,#a6b5cd);font-size:8px}
+.hr-sidebar-attendance-error{padding:0;border:0;background:transparent;color:var(--night-error,#ffb1b8);text-align:left;font-size:8px}
+.hr-attendance-clock>div:first-child>small{margin-top:2px;color:var(--night-muted,#768299);font-size:9px}
+.hr-attendance-clock>div:first-child>small strong{color:var(--night-success,#218d5e);font-size:10px}

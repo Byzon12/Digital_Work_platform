@@ -230,3 +230,17 @@ class AssignmentEvent(models.Model):
     class Meta:
         ordering = ["created_at"]
 
+
+
+class Attendance(models.Model):
+    assignment = models.ForeignKey(Assignment, related_name="attendance", on_delete=models.PROTECT)
+    worker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    started_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ["started_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["worker"], condition=models.Q(ended_at=None),
+                                    name="one_open_attendance_per_worker"),
+        ]

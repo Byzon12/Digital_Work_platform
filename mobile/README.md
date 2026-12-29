@@ -7,6 +7,15 @@ The Flutter app is the worker/employer mobile client. The web-only tasking works
 The API base URL is supplied at compile time through `DWP_API_URL`.
 
 - Android emulator development defaults to `http://10.0.2.2:8000/api/v1`.
+- For a paired Android phone, start the local Compose backend and run the following from `mobile`. Replace `SERIAL` with the connected device ID from `adb devices -l`.
+
+```powershell
+adb -s "SERIAL" reverse tcp:8000 tcp:8000
+flutter run -d "SERIAL" --dart-define=DWP_API_URL=http://127.0.0.1:8000/api/v1
+```
+
+Repeat the reverse command after reconnecting wireless debugging. The installed debug app keeps its API URL. Verify the backend with `curl.exe http://127.0.0.1:8000/api/v1/listings/`. If listings load but a saved session is rejected, sign in again.
+
 - For a staging run, pass the staging HTTPS API URL:
 
 ```powershell

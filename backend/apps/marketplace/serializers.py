@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from django.core.exceptions import ObjectDoesNotExist
 from decimal import Decimal, ROUND_HALF_UP
+from django.db import transaction
 from django.db.models import Count
 from apps.organizations.models import Membership
 from apps.work.models import Assignment
@@ -21,7 +22,7 @@ class WorkListingSerializer(serializers.ModelSerializer):
     remaining_applicant_slots = serializers.SerializerMethodField()
     class Meta:
         model = WorkListing
-        fields = ["id", "organization", "organization_name", "created_by", "category", "title", "description", "requirements", "task_guidelines", "compensation_minor", "per_worker_budget_minor", "performance_bonus_budget_minor", "payment_model", "hourly_rate_minor", "estimated_duration_hours", "max_payable_hours", "tracking_method", "allow_copy", "allow_paste", "max_applicants", "required_workers", "device_requirements", "currency", "access_mode", "work_mode", "location", "deadline", "status", "close_reason", "application_count", "remaining_applicant_slots", "escrow_status", "escrow_payment_mode", "created_at", "updated_at"]
+        fields = ["id", "organization", "organization_name", "created_by", "category", "title", "description", "requirements", "task_guidelines", "compensation_minor", "per_worker_budget_minor", "performance_bonus_budget_minor", "payment_model", "hourly_rate_minor", "estimated_duration_hours", "max_payable_hours", "tracking_method", "allow_copy", "allow_paste", "max_applicants", "required_workers", "device_requirements", "currency", "access_mode", "work_mode", "latitude", "longitude", "location", "deadline", "status", "close_reason", "application_count", "remaining_applicant_slots", "escrow_status", "escrow_payment_mode", "created_at", "updated_at"]
         read_only_fields = ["id", "created_by", "status", "close_reason", "per_worker_budget_minor", "application_count", "remaining_applicant_slots", "created_at", "updated_at"]
         extra_kwargs = {"compensation_minor": {"required": False}}
 
@@ -47,9 +48,19 @@ class WorkListingSerializer(serializers.ModelSerializer):
         return max(0, listing.max_applicants - self.get_application_count(listing))
     def validate(self, attrs):
         request = self.context["request"]
+        if attrs.get("work_mode", getattr(self.instance, "work_mode", None)) == "onsite":
+            if attrs.get("access_mode", getattr(self.instance, "access_mode", None)) == "managed":
+                raise serializers.ValidationError("On-site work requires nearby applications.")
+            from .proximity import coordinates
+            coordinates({k: attrs.get(k, getattr(self.instance, k, None)) for k in ("latitude", "longitude")})
+            if attrs.get("tracking_method", getattr(self.instance, "tracking_method", "active_time")) != "active_time":
+                raise serializers.ValidationError("On-site hourly work uses recorded attendance.")
         org = attrs.get("organization", getattr(self.instance, "organization", None))
         if org and not Membership.objects.filter(organization=org, user=request.user, is_active=True, role__in=[Membership.Role.OWNER, Membership.Role.MANAGER]).exists():
             raise serializers.ValidationError({"organization": "You need an active owner or manager membership."})
+        # Recruitment edits must not recompute or backfill funded terms.
+        if self.instance and self.partial and set(attrs) == {"max_applicants"}:
+            return attrs
         if self.instance and self.instance.status == WorkListing.Status.OPEN and attrs.get("status") == WorkListing.Status.DRAFT:
             raise serializers.ValidationError({"status": "Use the listing lifecycle action to close or pause published work."})
         payment_model = attrs.get("payment_model", getattr(self.instance, "payment_model", WorkListing.PaymentModel.FIXED))
@@ -114,13 +125,21 @@ class WorkListingSerializer(serializers.ModelSerializer):
             except ObjectDoesNotExist:
                 escrow = None
             if escrow and escrow.status != "funding_failed":
-                protected_fields = {"required_workers", "device_requirements", "performance_bonus_budget_minor", "payment_model", "hourly_rate_minor", "estimated_duration_hours", "max_payable_hours", "tracking_method", "allow_copy", "allow_paste", "currency", "organization", "category", "title", "description", "requirements", "task_guidelines", "deadline", "work_mode", "location", "access_mode"}
+                protected_fields = {"required_workers", "device_requirements", "performance_bonus_budget_minor", "payment_model", "hourly_rate_minor", "estimated_duration_hours", "max_payable_hours", "tracking_method", "allow_copy", "allow_paste", "currency", "organization", "category", "title", "description", "requirements", "task_guidelines", "deadline", "work_mode", "latitude", "longitude", "location", "access_mode"}
                 changed = [name for name in protected_fields if name in attrs and getattr(self.instance, name) != attrs[name]]
                 if changed:
                     raise serializers.ValidationError("Funded work conditions cannot be changed after funding. Increase applicant capacity using the recruitment controls.")
         return attrs
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        if set(validated_data) == {"max_applicants"}:
+            # Serialize against incoming applications before closing or reopening.
+            instance = WorkListing.objects.select_for_update().get(pk=instance.pk)
+            cap = validated_data["max_applicants"]
+            minimum = max(instance.required_workers, instance.applications.count())
+            if cap is not None and cap < minimum:
+                raise serializers.ValidationError({"max_applicants": f"Choose at least {minimum} or leave blank for no cap."})
         max_applicants = validated_data.get("max_applicants", instance.max_applicants)
         recruitment_can_continue = max_applicants is None or max_applicants > instance.applications.count()
         if instance.close_reason in [WorkListing.CloseReason.CAPACITY, WorkListing.CloseReason.HEADCOUNT] and recruitment_can_continue:

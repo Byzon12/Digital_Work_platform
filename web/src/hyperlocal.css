@@ -1,0 +1,20 @@
+.hyperlocal {
+  display:flex; align-items:center; gap:16px; padding:18px 22px;
+  background:linear-gradient(110deg,var(--night-blue,#eff6ff),var(--night-blue,#f4fbff));
+  border:1px solid var(--night-line,#cfe1fb); border-radius:16px;
+  margin:16px auto; max-width:1240px;
+}
+.hyperlocal-pin { display:grid; place-items:center; width:46px; height:46px; flex:none; border-radius:50%; color:var(--night-link,#1d4ed8); background:var(--night-blue,#dbeafe) }
+.hyperlocal h2 { margin:0; font-size:18px; font-weight:700; color:var(--night-link,#102348) }
+.hyperlocal p,.hyperlocal small { display:block; margin:4px 0 0; font-size:14px; line-height:1.5; color:var(--night-text,#475569) }
+.hyperlocal small { font-size:12px }
+.hyperlocal a { text-decoration:underline; color:var(--night-link,#1d4ed8) }
+.hyperlocal button { margin-left:auto; display:flex; align-items:center; justify-content:center; gap:9px; padding:12px 18px; border:0; border-radius:10px; color:white; font-weight:600; background:#2563eb; white-space:nowrap; cursor:pointer }
+.hyperlocal button:hover { background:#1d4ed8 }
+@media(max-width:1280px){.app-shell .hyperlocal { margin-inline:24px }}
+@media(max-width:720px){
+  .app-shell .hyperlocal { margin-inline:12px }
+  .hyperlocal { display:grid; grid-template-columns:auto 1fr; padding:14px; gap:12px }
+  .hyperlocal button { grid-column:1/-1; width:100% }
+  .hyperlocal p { font-size:13px }
+}

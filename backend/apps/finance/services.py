@@ -317,7 +317,10 @@ def _settlement_amounts(assignment, escrow):
     if payment_model == "hourly":
         rate_minor = Decimal(str(terms.get("hourly_rate_minor") or assignment.listing.hourly_rate_minor or 0))
         maximum = Decimal(str(terms.get("max_payable_hours") or assignment.listing.max_payable_hours or 0))
-        if tracking_method == "agreed_duration":
+        if assignment.listing.work_mode == "onsite":
+            from apps.work.attendance import seconds
+            hours = Decimal(seconds(assignment)) / Decimal(3600)
+        elif tracking_method == "agreed_duration":
             hours = Decimal(str(terms.get("estimated_duration_hours") or assignment.listing.estimated_duration_hours or 0))
         else:
             from apps.work.models import TaskingWorkspace

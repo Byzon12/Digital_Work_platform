@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 import SystemOperations, { RoleManagementPage } from './SystemOperations';
 import ClientTelemetryPanel, { type ClientTelemetry } from './ClientTelemetryPanel';
-import AdminAccountSettings from './AdminAccountSettings';
+import AdminAccountSettings, {accountRequest} from './AdminAccountSettings';
+import {ThemeButton, setAppearance, type Appearance} from './theme';
 import AccountManagementPage from './AccountManagement';
 import { HumanResources, MyAttendancePage, MyPaymentsPage, QuickAttendance } from './HumanResources';
 import './hr.css';
@@ -118,9 +119,14 @@ export default function App() {
 
   useEffect(() => {
     if (!token) return;
+    let active = true
+    accountRequest<{preferences?: {theme: Appearance}}>('/me/', token)
+      .then(profile => { if (active) setAppearance(profile.preferences?.theme) })
+      .catch(() => { /* Keep the last local appearance while offline. */ })
     request<Admin>('/me/', token).then(setAdmin).catch(() => {
       sessionStorage.removeItem('dwp.admin.access'); setToken(null); setAdmin(null);
     });
+    return () => {active = false}
   }, [token]);
 
   useEffect(() => {
@@ -160,7 +166,7 @@ export default function App() {
     </aside>
     {menuOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setMenuOpen(false)}/>}
     <main className="admin-main">
-      <header className="admin-topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><div className="breadcrumbs"><span>Admin</span><b>/</b><strong>{currentPageLabel}</strong></div><div className="topbar-right">{(can(admin, 'system_health', 'view') || can(admin, 'live_monitoring', 'view')) && <AdminSystemStatus token={token} live={!can(admin, 'system_health', 'view')}/>}<AdminNotifications token={token} onNavigate={navigate}/><button className="admin-profile"><span className="profile-avatar">{admin.display_name.slice(0, 1).toUpperCase()}</span><span><b>{admin.display_name}</b><small>{adminRoleLabel}</small></span><ChevronDown size={15}/></button></div></header>
+      <header className="admin-topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><div className="breadcrumbs"><span>Admin</span><b>/</b><strong>{currentPageLabel}</strong></div><div className="topbar-right"><ThemeButton save={theme => accountRequest('/me/', token!, {method:'PATCH',body:JSON.stringify({preferences:{theme}})})}/>{(can(admin, 'system_health', 'view') || can(admin, 'live_monitoring', 'view')) && <AdminSystemStatus token={token} live={!can(admin, 'system_health', 'view')}/>}<AdminNotifications token={token} onNavigate={navigate}/><button className="admin-profile"><span className="profile-avatar">{admin.display_name.slice(0, 1).toUpperCase()}</span><span><b>{admin.display_name}</b><small>{adminRoleLabel}</small></span><ChevronDown size={15}/></button></div></header>
       {error && <div className="global-error"><AlertCircle size={17}/>{error}<button onClick={() => setError('')}><XCircle size={15}/></button></div>}
       {!canOpenPage(admin, page) && <div className="page-content"><Panel title="Access not granted" subtitle="Your current administrator permissions do not allow this module."><EmptyState title="Module access is restricted" body="Ask a Super Admin to review the role's resource permissions in Identity & access."/></Panel></div>}
       {page === 'Dashboard' && canOpenPage(admin, page) && <Dashboard token={token} permissions={admin.permissions} setPage={navigate} setError={setError}/>}
@@ -198,7 +204,7 @@ function Login({ onSuccess, busy, setBusy }: { onSuccess: (token: string, admin:
     } catch (err) { setError(err instanceof Error ? err.message : 'Secure sign in failed.'); }
     finally { setBusy(false); }
   }
-  return <main className="login-screen"><section className="login-card"><div className="login-logo"><img className="dwp-brand-mark" src="/dwp-mark.png" alt="DWP"/><span><b>DWP</b><small>Digital Work Platform · Super Admin</small></span></div><div className="login-lock"><LockKeyhole size={20}/><span>Authorized personnel only</span></div><h1>Admin sign in</h1><p>Sign in with your administrator username and password.</p><form onSubmit={submit}><label>Administrative email or username<input autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="admin@example.com"/></label><label>Password<input autoComplete="current-password" required type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password"/></label>{error && <div className="login-error"><AlertCircle size={15}/>{error}</div>}<button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <span>→</span></button></form><div className="mfa-note"><ShieldCheck size={16}/><span><b>Administrator access is audited</b><small>Only active, authorized staff can sign in.</small></span></div></section><div className="login-decoration"><div className="decor-orbit orbit-one"/><div className="decor-orbit orbit-two"/><div className="decor-core"><img className="dwp-login-emblem" src="/dwp-mark.png" alt="DWP"/></div><span>DIGITAL WORK PLATFORM</span></div></main>;
+  return <main className="login-screen"><section className="login-card"><ThemeButton/><div className="login-logo"><img className="dwp-brand-mark" src="/dwp-mark.png" alt="DWP"/><span><b>DWP</b><small>Digital Work Platform · Super Admin</small></span></div><div className="login-lock"><LockKeyhole size={20}/><span>Authorized personnel only</span></div><h1>Admin sign in</h1><p>Sign in with your administrator username and password.</p><form onSubmit={submit}><label>Administrative email or username<input autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="admin@example.com"/></label><label>Password<input autoComplete="current-password" required type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password"/></label>{error && <div className="login-error"><AlertCircle size={15}/>{error}</div>}<button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <span>→</span></button></form><div className="mfa-note"><ShieldCheck size={16}/><span><b>Administrator access is audited</b><small>Only active, authorized staff can sign in.</small></span></div></section><div className="login-decoration"><div className="decor-orbit orbit-one"/><div className="decor-orbit orbit-two"/><div className="decor-core"><img className="dwp-login-emblem" src="/dwp-mark.png" alt="DWP"/></div><span>DIGITAL WORK PLATFORM</span></div></main>;
 }
 
 function PageHeading({ eyebrow, title, description, action }: { eyebrow?: string; title: string; description?: string; action?: React.ReactNode }) {

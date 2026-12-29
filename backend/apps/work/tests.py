@@ -45,6 +45,95 @@ class EmployerWorkerLifecycleTests(APITestCase):
     def _auth(self, token):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
+    def test_onsite_cross_platform_attendance_and_authorization(self):
+        web, mobile = APIClient(), APIClient()
+        web.credentials(HTTP_AUTHORIZATION=f"Bearer {self.employer}", HTTP_USER_AGENT="Browser")
+        mobile.credentials(HTTP_AUTHORIZATION=f"Bearer {self.worker}", HTTP_USER_AGENT="Dart")
+        site = {"latitude": -1.29, "longitude": 36.82}
+        far = dict(site, latitude=-1.295)
+        org = web.post("/api/v1/organizations/", {"name": "Local", "slug": "local", "country_code": "KE"}, format="json")
+        listings = "/api/v1/listings/"
+        apps = "/api/v1/applications/"
+        jobs = "/api/v1/assignments/"
+        submissions = "/api/v1/submissions/"
+        payload = dict(site, organization=org.data["id"], category=Category.objects.create(name="Site", slug="site").pk,
+                       title="Stock check", description="Count inventory", work_mode="onsite",
+                       payment_model="hourly", hourly_rate_minor=10000, compensation_minor=20000,
+                       estimated_duration_hours=1, max_payable_hours=2)
+        self.assertEqual(mobile.post(listings, payload, format="json").status_code, 403)
+        result = web.post(listings, payload, format="json")
+        self.assertEqual(result.status_code, 201, result.data)
+        pk = result.data["id"]
+        self.assertFalse(mobile.get(listings, site).data["results"])
+        self.assertEqual(web.post(f"{listings}{pk}/publish/").status_code, 200)
+        admin = APIClient()
+        admin.force_authenticate(get_user_model().objects.create_superuser(
+            username="siteadmin", email="site@example.test", password=self.password))
+        self.assertEqual(admin.post(f"/api/v1/admin/listings/{pk}/action/",
+            {"action": "approve", "reason": "Funding verified"}, format="json").status_code, 200)
+        self.assertFalse(mobile.get(listings, far).data["results"])
+        self.assertEqual(mobile.get(listings, site).data["results"][0]["id"], pk)
+        self.assertEqual(mobile.post(apps, dict(far, listing=pk), format="json").status_code, 400)
+        app = mobile.post(apps, dict(site, listing=pk, proposal="Available"), format="json")
+        self.assertEqual(app.status_code, 201, app.data)
+        decision = web.post(f"{apps}{app.data['id']}/decision/", {"decision": "accepted"}, format="json")
+        self.assertEqual(decision.status_code, 200, decision.data)
+        job = mobile.get(jobs).data["results"][0]["id"]
+        url = f"{jobs}{job}/attendance/"
+        self.assertEqual(web.post(url, dict(site, action="in"), format="json").status_code, 403)
+        self.assertEqual(mobile.get(f"{jobs}{job}/tasking/").status_code, 404)
+        self.assertEqual(mobile.post(url, dict(far, action="in"), format="json").status_code, 400)
+        stranger = APIClient()
+        stranger.force_authenticate(get_user_model().objects.create_user(
+            username="other_worker", email="other@example.test", account_type="worker"))
+        self.assertEqual(stranger.post(url, dict(site, action="in"), format="json").status_code, 404)
+        self.assertEqual(mobile.post(f"{jobs}{job}/review/", {}, format="json").status_code, 403)
+        check = mobile.post(url, dict(site, action="in"), format="json")
+        self.assertEqual(check.status_code, 200, check.data)
+        self._auth(self.worker)
+        self.assertEqual(self.client.post(url, dict(site, action="in"), format="json").status_code, 409)
+        self.assertEqual(mobile.post(url, dict(site, action="out", session=-1), format="json").status_code, 409)
+        report = {"assignment": job, "message": "Counted all stock"}
+        self.assertEqual(self.client.post(submissions, report, format="json").status_code, 400)
+        from .models import Attendance
+        Attendance.objects.update(started_at=timezone.now() - timedelta(hours=3))
+        out = self.client.post(url, dict(site, action="out", session=check.data["session"]), format="json")
+        self.assertEqual(out.status_code, 200, out.data)
+        self.assertGreaterEqual(mobile.get(jobs).data["results"][0]["active_time_seconds"], 10800)
+        result = mobile.post(submissions, report, format="json")
+        self.assertEqual(result.status_code, 201, result.data)
+        review = web.post(f"{jobs}{job}/review/", {"decision": "approve", "classification": "no_errors",
+                          "feedback": "Count verified"}, format="json")
+        self.assertEqual(review.status_code, 202, review.data)
+        paid = mobile.get(jobs).data["results"][0]
+        self.assertEqual(paid["payment_status"], "paid")
+        self.assertEqual(paid["worker_amount_minor"] + paid["platform_fee_minor"], 20000)
+
+    def test_mobile_post_web_discovery_and_location_boundary(self):
+        from math import degrees
+        from apps.marketplace.proximity import nearby
+        self.assertTrue(nearby((0, 0), degrees(499.99 / 6371000), 0))
+        self.assertFalse(nearby((0, 0), degrees(500.01 / 6371000), 0))
+        mobile = APIClient()
+        mobile.credentials(HTTP_AUTHORIZATION=f"Bearer {self.employer}", HTTP_USER_AGENT="Dart")
+        org = mobile.post("/api/v1/organizations/", {"name": "Shop", "slug": "shop", "country_code": "KE"}, format="json")
+        path = "/api/v1/listings/"
+        payload = dict(organization=org.data["id"], category=Category.objects.create(name="Shop", slug="shop").pk,
+                       title="Unload stock", description="Sort boxes", work_mode="onsite", compensation_minor=10000)
+        self.assertEqual(mobile.post(path, payload, format="json").status_code, 400)
+        post = mobile.post(path, dict(payload, latitude=0, longitude=0), format="json")
+        self.assertEqual(post.status_code, 201, post.data)
+        pk = post.data["id"]
+        self.assertEqual(mobile.post(f"{path}{pk}/publish/").status_code, 200)
+        from apps.marketplace.models import WorkListing
+        WorkListing.objects.filter(pk=pk).update(status="open")
+        self.assertEqual(self.client.get(f"{path}{pk}/").status_code, 404)
+        self._auth(self.worker)
+        self.assertFalse(self.client.get(path).data["results"])
+        self.assertEqual(self.client.get(path, {"latitude": "nan", "longitude": 0}).status_code, 400)
+        page = self.client.get(path, {"work_mode": "onsite", "latitude": 0, "longitude": .004})
+        self.assertEqual(page.data["results"][0]["id"], pk)
+
     def test_work_lifecycle_and_payment_status_are_visible_to_both_sides(self):
         self._auth(self.employer)
         response = self.client.post(
@@ -865,6 +954,33 @@ class ApplicantCapacityAndDeviceEligibilityTests(APITestCase):
         self.organization = Organization.objects.create(name="Capacity Organization", slug="capacity-organization", created_by=self.employer)
         Membership.objects.create(organization=self.organization, user=self.employer, role=Membership.Role.OWNER)
         self.category = Category.objects.create(name="Capacity category", slug="capacity-category")
+
+    def test_save_and_remove_cap_without_changing_legacy_funded_terms(self):
+        from apps.marketplace.models import WorkListing
+        from apps.finance.models import ListingEscrow
+        from .models import Application
+        listing = WorkListing.objects.create(
+            organization=self.organization, category=self.category, title="Legacy job",
+            description="Stock check", compensation_minor=10000, status="open")
+        ListingEscrow.objects.create(listing=listing, amount_minor=10000, currency="KES",
+                                     payment_mode="mock", status="held")
+        for worker in self.workers[:2]:
+            Application.objects.create(listing=listing, worker=worker)
+        path = f"/api/v1/listings/{listing.pk}/"
+        self.client.force_authenticate(self.workers[0])
+        self.assertEqual(self.client.patch(path, {"max_applicants": 3}, format="json").status_code, 403)
+        self.client.force_authenticate(self.employer)
+        self.assertEqual(self.client.patch(path, {"max_applicants": 1}, format="json").status_code, 400)
+        for cap, status in [(4, "open"), (2, "closed"), (None, "open")]:
+            result = self.client.patch(path, {"max_applicants": cap}, format="json")
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(self.client.get(path).data["max_applicants"], cap)
+            listing.refresh_from_db()
+            self.assertEqual(listing.status, status)
+            self.assertEqual(listing.compensation_minor, 10000)
+            self.assertIsNone(listing.estimated_duration_hours)
+            self.assertIsNone(listing.max_payable_hours)
+            self.assertIsNone(listing.per_worker_budget_minor)
 
     def test_posting_funds_a_per_worker_budget_for_required_headcount(self):
         self.client.force_authenticate(self.employer)
