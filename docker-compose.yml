@@ -22,6 +22,8 @@ services:
   backend:
     build: ./backend
     environment:
+      GOOGLE_MAPS_SERVER_KEY: ${GOOGLE_MAPS_SERVER_KEY:-}
+      DWP_ARRIVAL_RADIUS_M: ${DWP_ARRIVAL_RADIUS_M:-100}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-development-only-change-before-deploy}
       ADMIN_MFA_MASTER_KEY: ${ADMIN_MFA_MASTER_KEY:-}
       DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
@@ -65,6 +67,7 @@ services:
       DWP_WATCH_POLLING: '1'
       # Use the browser hostname in development unless an API URL is provided.
       VITE_API_URL: ${VITE_API_URL:-}
+      VITE_GOOGLE_MAPS_KEY: ${VITE_GOOGLE_MAPS_KEY:-}
     volumes:
       - ./web:/app
     ports:

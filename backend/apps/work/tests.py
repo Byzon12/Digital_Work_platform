@@ -49,7 +49,7 @@ class EmployerWorkerLifecycleTests(APITestCase):
         web, mobile = APIClient(), APIClient()
         web.credentials(HTTP_AUTHORIZATION=f"Bearer {self.employer}", HTTP_USER_AGENT="Browser")
         mobile.credentials(HTTP_AUTHORIZATION=f"Bearer {self.worker}", HTTP_USER_AGENT="Dart")
-        site = {"latitude": -1.29, "longitude": 36.82}
+        site = {"latitude": -1.29, "longitude": 36.82, "accuracy": 5}
         far = dict(site, latitude=-1.295)
         org = web.post("/api/v1/organizations/", {"name": "Local", "slug": "local", "country_code": "KE"}, format="json")
         listings = "/api/v1/listings/"
@@ -57,10 +57,11 @@ class EmployerWorkerLifecycleTests(APITestCase):
         jobs = "/api/v1/assignments/"
         submissions = "/api/v1/submissions/"
         payload = dict(site, organization=org.data["id"], category=Category.objects.create(name="Site", slug="site").pk,
-                       title="Stock check", description="Count inventory", work_mode="onsite",
+                       title="Stock check", description="Count inventory", work_mode="onsite", site_confirmed=True,
                        payment_model="hourly", hourly_rate_minor=10000, compensation_minor=20000,
                        estimated_duration_hours=1, max_payable_hours=2)
         self.assertEqual(mobile.post(listings, payload, format="json").status_code, 403)
+        self.assertEqual(web.post(listings, dict(payload, site_confirmed=False), format="json").status_code, 400)
         result = web.post(listings, payload, format="json")
         self.assertEqual(result.status_code, 201, result.data)
         pk = result.data["id"]
@@ -71,9 +72,15 @@ class EmployerWorkerLifecycleTests(APITestCase):
             username="siteadmin", email="site@example.test", password=self.password))
         self.assertEqual(admin.post(f"/api/v1/admin/listings/{pk}/action/",
             {"action": "approve", "reason": "Funding verified"}, format="json").status_code, 200)
+        self.assertEqual(mobile.get("/api/v1/admin/disputes/").status_code, 403)
+        self.assertEqual(admin.get("/api/v1/admin/disputes/").status_code, 200)
         self.assertFalse(mobile.get(listings, far).data["results"])
         self.assertEqual(mobile.get(listings, site).data["results"][0]["id"], pk)
         self.assertEqual(mobile.post(apps, dict(far, listing=pk), format="json").status_code, 400)
+        preview = mobile.get(listings, site).data["results"][0]
+        self.assertNotIn("latitude", preview)
+        self.assertNotIn("address", preview)
+        self.assertEqual(preview["distance_band_m"], 100)
         app = mobile.post(apps, dict(site, listing=pk, proposal="Available"), format="json")
         self.assertEqual(app.status_code, 201, app.data)
         decision = web.post(f"{apps}{app.data['id']}/decision/", {"decision": "accepted"}, format="json")
@@ -88,6 +95,23 @@ class EmployerWorkerLifecycleTests(APITestCase):
             username="other_worker", email="other@example.test", account_type="worker"))
         self.assertEqual(stranger.post(url, dict(site, action="in"), format="json").status_code, 404)
         self.assertEqual(mobile.post(f"{jobs}{job}/review/", {}, format="json").status_code, 403)
+        from unittest.mock import patch
+        thread = f"{jobs}{job}/messages/"
+        self.assertEqual(stranger.get(thread).status_code, 404)
+        self.assertEqual(mobile.post(thread, {"body":"Arriving soon"}, format="json").status_code, 201)
+        self.assertEqual(web.get(thread).data["results"][0]["body"], "Arriving soon")
+        self.assertEqual(stranger.post(thread, {"body":"hello"}, format="json").status_code, 404)
+        route = dict(site, assignment=job, mode="WALK")
+        endpoint = "/api/v1/locations/route/"
+        self.assertEqual(stranger.post(endpoint, route, format="json").status_code, 404)
+        with patch("apps.marketplace.location_services.google", return_value={"routes": [{"duration": "60s"}]}):
+            self.assertEqual(mobile.post(endpoint, route, format="json").data["duration"], "60s")
+        self.assertEqual(mobile.post(url, {"action":"travel"}, format="json").status_code, 200)
+        self.assertEqual(mobile.post(url, dict(site, action="arrive", accuracy=700), format="json").status_code, 400)
+        self.assertEqual(mobile.post(url, dict(site, action="arrive", accuracy=5), format="json").status_code, 200)
+        visibility = jobs + "visibility/"
+        hide = {"assignment": job, "hidden": True}
+        self.assertEqual(mobile.post(visibility, hide, format="json").status_code, 404)
         check = mobile.post(url, dict(site, action="in"), format="json")
         self.assertEqual(check.status_code, 200, check.data)
         self._auth(self.worker)
@@ -108,6 +132,14 @@ class EmployerWorkerLifecycleTests(APITestCase):
         paid = mobile.get(jobs).data["results"][0]
         self.assertEqual(paid["payment_status"], "paid")
         self.assertEqual(paid["worker_amount_minor"] + paid["platform_fee_minor"], 20000)
+        self.assertEqual(web.post(visibility, hide, format="json").status_code, 403)
+        self.assertEqual(stranger.post(visibility, hide, format="json").status_code, 404)
+        self.assertEqual(mobile.post(visibility, hide, format="json").status_code, 200)
+        self.assertEqual(self.client.get(visibility).data["hidden"], [job])
+        self.client.post(visibility, {"hide_completed": True}, format="json")
+        self.client.post(visibility, dict(hide, hidden=False), format="json")
+        self.assertEqual(mobile.get(visibility).data, {"hide_completed":True, "hidden":[]})
+        self.assertEqual(mobile.get(jobs).data["results"][0]["payment_status"], "paid")
 
     def test_mobile_post_web_discovery_and_location_boundary(self):
         from math import degrees
@@ -119,7 +151,7 @@ class EmployerWorkerLifecycleTests(APITestCase):
         org = mobile.post("/api/v1/organizations/", {"name": "Shop", "slug": "shop", "country_code": "KE"}, format="json")
         path = "/api/v1/listings/"
         payload = dict(organization=org.data["id"], category=Category.objects.create(name="Shop", slug="shop").pk,
-                       title="Unload stock", description="Sort boxes", work_mode="onsite", compensation_minor=10000)
+                       title="Unload stock", description="Sort boxes", work_mode="onsite", site_confirmed=True, compensation_minor=10000)
         self.assertEqual(mobile.post(path, payload, format="json").status_code, 400)
         post = mobile.post(path, dict(payload, latitude=0, longitude=0), format="json")
         self.assertEqual(post.status_code, 201, post.data)

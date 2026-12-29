@@ -21,7 +21,16 @@ class Application(models.Model):
         constraints = [models.UniqueConstraint(fields=["listing", "worker"], name="unique_worker_application")]
         ordering = ["-created_at"]
 
+class TaskVisibility(models.Model):
+    worker = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    hide_completed = models.BooleanField(default=False)
+    hidden = models.ManyToManyField("Assignment", blank=True, related_name="+")
+    restored = models.ManyToManyField("Assignment", blank=True, related_name="+")
+
+
 class Assignment(models.Model):
+    travel_state = models.CharField(max_length=16, default="assigned")
+    arrived_at = models.DateTimeField(null=True, blank=True)
     class Status(models.TextChoices):
         ACTIVE = "active", "Active"
         SUBMITTED = "submitted", "Submitted"
@@ -219,6 +228,13 @@ class ReturnedWorkEvent(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Returned-work history cannot be deleted.")
+
+class AssignmentMessage(models.Model):
+    assignment = models.ForeignKey(Assignment, on_delete=models.CASCADE, related_name="messages")
+    sender = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    body = models.CharField(max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
 
 class AssignmentEvent(models.Model):
     assignment = models.ForeignKey(Assignment, on_delete=models.PROTECT, related_name="events")

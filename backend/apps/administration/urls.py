@@ -4,6 +4,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework.throttling import ScopedRateThrottle
 
 from .auth import AdminTokenSerializer
+from .views import AdminDisputeListView
 from .hr_views import (
     AdminAttendanceAdjustmentDecisionView, AdminAttendanceAdjustmentView,
     AdminAttendanceDecisionView, AdminAttendanceListView, AdminFinancialReportsView, AdminHROverviewView,
@@ -58,6 +59,7 @@ urlpatterns = [
     path("organizations/<int:pk>/action/", AdminOrganizationActionView.as_view(), name="admin-organization-action"),
     path("listings/", AdminListingListView.as_view(), name="admin-listings"),
     path("listings/<int:pk>/action/", AdminListingActionView.as_view(), name="admin-listing-action"),
+    path("disputes/", AdminDisputeListView.as_view(), name="admin-disputes"),
     path("tasks/", AdminTaskListView.as_view(), name="admin-tasks"),
     path("transactions/", AdminTransactionListView.as_view(), name="admin-transactions"),
     path("audit-logs/", AdminAuditListView.as_view(), name="admin-audit-logs"),

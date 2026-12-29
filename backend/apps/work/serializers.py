@@ -84,6 +84,16 @@ class ApplicationSerializer(serializers.ModelSerializer):
             raise
 
 class AssignmentSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if (instance.listing.work_mode == "onsite" and instance.status not in ("active", "revision")
+                and getattr(getattr(request, "user", None), "id", None) == instance.worker_id):
+            private = {"latitude", "longitude", "address", "building", "instructions"}
+            data["terms_snapshot"] = {key: value for key, value in (instance.terms_snapshot or {}).items()
+                                      if key not in private}
+        return data
+
     work_mode = serializers.CharField(source="listing.work_mode", read_only=True)
     attendance = serializers.SerializerMethodField()
 
@@ -102,8 +112,8 @@ class AssignmentSerializer(serializers.ModelSerializer):
     return_case = serializers.SerializerMethodField()
     class Meta:
         model = Assignment
-        fields = ["id", "listing", "worker", "assigned_by", "application", "worker_available_devices", "work_mode", "attendance", "status", "payment_status", "payment_reference", "payment_mode", "worker_amount_minor", "platform_fee_minor", "terms_snapshot", "payout_phone", "consent_status", "active_time_seconds", "return_reason", "return_case", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
-        read_only_fields = ["id", "assigned_by", "status", "payment_status", "payment_reference", "terms_snapshot", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
+        fields = ["id", "listing", "worker", "assigned_by", "travel_state", "arrived_at", "application", "worker_available_devices", "work_mode", "attendance", "status", "payment_status", "payment_reference", "payment_mode", "worker_amount_minor", "platform_fee_minor", "terms_snapshot", "payout_phone", "consent_status", "active_time_seconds", "return_reason", "return_case", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
+        read_only_fields = ["id", "assigned_by", "travel_state", "arrived_at", "status", "payment_status", "payment_reference", "terms_snapshot", "payment_updated_at", "payment_updated_by", "created_at", "updated_at"]
 
     def get_worker_amount_minor(self, assignment):
         return assignment.worker_amount_minor

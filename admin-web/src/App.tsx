@@ -93,6 +93,7 @@ const pagePermissions: Record<string, string[]> = {
 function can(admin: Admin, resource: string, action: string = 'view') { return admin.permissions.includes(`${resource}.${action}`); }
 function canAny(admin: Admin, permissionKeys: string[]) { return permissionKeys.some(key => admin.permissions.includes(key)); }
 function canOpenPage(admin: Admin, page: string) {
+  if (page.startsWith('Employers:') && page !== 'Employers:organizations') return can(admin, 'employers')
   if (page === 'Employers:organizations') return can(admin, 'organizations', 'view');
   if (pagePermissions[page]) return canAny(admin, pagePermissions[page]);
   const base = page.split(':')[0];
@@ -106,15 +107,48 @@ function money(minor: number, currency: string) {
   return new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: digits }).format(minor / 10 ** digits);
 }
 
+import {useLayoutEffect} from 'react'
+import {useRoute, useParam, slug, destination, navigateRoute, forgetRoute, rememberRoute} from './navigation'
+const routes = new Map(navGroups.flatMap(group => group.items.flatMap(item =>
+  (item.children?.map(child => child.page) ?? [item.label]).map(label =>
+    ['/admin/' + slug(label), label] as const))))
+function permittedPage(admin: Admin, path: string) {
+  const clean = path.split(/[?#]/)[0].replace(/\/$/, '')
+  const label = routes.get(clean)
+  if (!label || !canOpenPage(admin, label)) return ''
+  return label
+}
+
+function useAdminPage(admin: Admin | null) {
+  const route = useRoute()
+  const [ready, setReady] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (!admin) { setReady(null); return }
+    const owner = 'admin:' + admin.id
+    const fallback = [...routes.keys()].find(path => permittedPage(admin, path))
+    const next = ready === admin.id ? route : destination(owner, fallback ?? '/')
+    if (fallback) {
+      const allowed = permittedPage(admin, next) && (!history.state?.owner || history.state.owner === owner)
+      navigateRoute(allowed ? next : fallback, true)
+      rememberRoute(owner)
+    }
+    setReady(admin.id)
+  }, [route, admin, ready])
+  return admin && ready === admin.id && history.state?.owner === 'admin:' + admin.id
+    ? permittedPage(admin, route) : ''
+}
+
 export default function App() {
   const [token, setToken] = useState(sessionStorage.getItem('dwp.admin.access'));
   const [admin, setAdmin] = useState<Admin | null>(null);
-  const [page, setPage] = useState('Dashboard');
+  const page = useAdminPage(admin)
+  const [sessionError, setSessionError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({ Workers: true, Employers: true, 'Human Resources': true });
   const [search, setSearch] = useState('');
-  const [query, setQuery] = useState('');
+
   const [loginBusy, setLoginBusy] = useState(false);
 
   useEffect(() => {
@@ -123,27 +157,43 @@ export default function App() {
     accountRequest<{preferences?: {theme: Appearance}}>('/me/', token)
       .then(profile => { if (active) setAppearance(profile.preferences?.theme) })
       .catch(() => { /* Keep the last local appearance while offline. */ })
-    request<Admin>('/me/', token).then(setAdmin).catch(() => {
-      sessionStorage.removeItem('dwp.admin.access'); setToken(null); setAdmin(null);
+    request<Admin>('/me/', token).then(value => { if(active) setAdmin(value) }).catch(() => {
+      if (!active) return
+      if (sessionStorage.getItem('dwp.admin.access')) setSessionError(true)
+      else { setToken(null); setAdmin(null) }
     });
     return () => {active = false}
-  }, [token]);
+  }, [token, attempt]);
 
   useEffect(() => {
-    const revoked = () => { setToken(null); setAdmin(null); setPage('Dashboard'); setError('This administrator session was revoked. Sign in again.'); };
+    const revoked = () => { setToken(null); setAdmin(null); setError('This administrator session was revoked. Sign in again.'); };
     window.addEventListener('dwp-admin-session-revoked', revoked);
     return () => window.removeEventListener('dwp-admin-session-revoked', revoked);
   }, []);
 
   function logout() {
-    sessionStorage.removeItem('dwp.admin.access'); setToken(null); setAdmin(null); setPage('Dashboard');
+    forgetRoute()
+    history.replaceState(null,'','/')
+    setSearch('')
+    setSessionError(false)
+    sessionStorage.removeItem('dwp.admin.access'); setToken(null); setAdmin(null);
   }
 
+  if (token && !admin) return <main className="loading-card">{sessionError
+    ? <button onClick={()=>{setSessionError(false);setAttempt(n=>n+1)}}>Retry loading permissions</button>
+    : 'Loading permissions...'}</main>
   if (!token || !admin) return <Login busy={loginBusy} setBusy={setLoginBusy} onSuccess={(access, profile) => {
     sessionStorage.setItem('dwp.admin.access', access); setToken(access); setAdmin(profile); setError('');
   }} />;
 
-  function navigate(label: string) { setPage(label); setQuery(''); setSearch(''); setMenuOpen(false); }
+  function navigate(label: string) {
+    const child = navGroups.flatMap(g => g.items).find(item => item.label === label)
+      ?.children?.find(item => admin && canOpenPage(admin, item.page))
+    const path = '/admin/' + slug(child?.page ?? label)
+    if (admin && permittedPage(admin, path)) navigateRoute(path)
+    setSearch('')
+    setMenuOpen(false)
+  }
   const adminRoleLabel = admin.role.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
   const currentPageLabel = page.includes(':') ? page.split(':')[1].split('-').map(word => word[0]?.toUpperCase() + word.slice(1)).join(' ') : page;
   return <div className="admin-app">
@@ -151,13 +201,13 @@ export default function App() {
       <div className="admin-brand"><img className="dwp-brand-mark" src="/dwp-mark.png" alt="DWP"/><span className="admin-brand-copy"><b>DWP</b><small>Digital Work Platform · {adminRoleLabel}</small></span><button className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><XCircle size={19}/></button></div>
       <div className="sidebar-search"><Search size={16}/><input placeholder="Search modules" value={search} onChange={event => setSearch(event.target.value)}/><kbd>/</kbd></div>
       <nav>{navGroups.map(group => {
-        const items = group.items.filter(item => canOpenPage(admin, item.label) && (item.label.toLowerCase().includes(search.toLowerCase()) || item.children?.some(child => canOpenPage(admin, child.page) && child.label.toLowerCase().includes(search.toLowerCase()))));
+        const items = group.items.filter(item => (item.children ? item.children.some(child=>canOpenPage(admin, child.page)) : canOpenPage(admin, item.label)) && (item.label.toLowerCase().includes(search.toLowerCase()) || item.children?.some(child => canOpenPage(admin, child.page) && child.label.toLowerCase().includes(search.toLowerCase()))));
         if (!items.length) return null;
         return <div className="nav-group" key={group.title}><div className="nav-caption">{group.title}</div>{items.map(({ label, icon: Icon, children }) => {
           const filteredChildren = children?.filter(child => canOpenPage(admin, child.page) && child.label.toLowerCase().includes(search.toLowerCase()));
           const expanded = expandedMenus[label] ?? false;
           return <div className="nav-expandable" key={label}>
-            <div className={`nav-entry ${page === label || page.startsWith(label + ':') ? 'nav-active' : ''}`}><button onClick={() => navigate(children ? `${label}:all` : label)}><Icon size={16}/><span>{label}</span>{label === 'Dashboard' && <span className="nav-dot"/>}</button>{children && <button className="nav-expand-toggle" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded} onClick={() => setExpandedMenus(previous => ({ ...previous, [label]: !expanded }))}><ChevronDown size={14}/></button>}</div>
+            <div className={`nav-entry ${page === label || page.startsWith(label + ':') ? 'nav-active' : ''}`}><button onClick={() => navigate(filteredChildren?.[0]?.page ?? label)}><Icon size={16}/><span>{label}</span>{label === 'Dashboard' && <span className="nav-dot"/>}</button>{children && <button className="nav-expand-toggle" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded} onClick={() => setExpandedMenus(previous => ({ ...previous, [label]: !expanded }))}><ChevronDown size={14}/></button>}</div>
             {children && expanded && <div className="nav-children">{filteredChildren?.map(child => <button key={child.page} className={page === child.page ? 'nav-child-active' : ''} onClick={() => navigate(child.page)}>{child.label}</button>)}</div>}
           </div>;
         })}</div>;
@@ -187,7 +237,8 @@ export default function App() {
       {page === 'My attendance' && canOpenPage(admin, page) && <MyAttendancePage token={token} canAct={can(admin, 'my_attendance', 'create')} setError={setError}/>}
       {page === 'My payments' && canOpenPage(admin, page) && <MyPaymentsPage token={token} setError={setError}/>}
       {page === 'Settings' && canOpenPage(admin, page) && <AdminAccountSettings token={token} onLogout={logout}/>}
-      {(page === 'Withdrawals' || page === 'Disputes' || page === 'Announcements') && canOpenPage(admin, page) && <RoadmapPage page={page} />}
+      {page === 'Disputes' && canOpenPage(admin, page) && <TasksPage key="disputes" token={token} canExport={false} setError={setError} disputes/>}
+      {(page === 'Withdrawals' || page === 'Announcements') && canOpenPage(admin, page) && <RoadmapPage page={page} />}
       {page === 'Audit logs' && canOpenPage(admin, page) && <AuditPage token={token} canExport={can(admin, 'audit_logs', 'export')} setError={setError}/>}
     </main>
   </div>;
@@ -353,7 +404,7 @@ function ExportButton({ token, resource, setError }: { token: string; resource: 
 }
 
 function UsersPage({ token, role, canUpdate, canExport, setError }: { token: string; role: 'worker' | 'employer'; canUpdate: boolean; canExport: boolean; setError: (message: string) => void }) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useParam('search');
   const path = '/users/?role=' + role + '&search=' + encodeURIComponent(search);
   const { data, loading, error } = usePage<UserRow>(token, path);
   const action = useAction(token, setError);
@@ -363,7 +414,7 @@ function UsersPage({ token, role, canUpdate, canExport, setError }: { token: str
 }
 
 function OrganizationsPage({ token, canApprove, canUpdate, canExport, setError }: { token: string; canApprove: boolean; canUpdate: boolean; canExport: boolean; setError: (message: string) => void }) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useParam('search');
   const { data, loading, error } = usePage<OrgRow>(token, '/organizations/?search=' + encodeURIComponent(search));
   const action = useAction(token, setError);
   useEffect(() => { if (error) setError(error); }, [error, setError]);
@@ -372,8 +423,8 @@ function OrganizationsPage({ token, canApprove, canUpdate, canExport, setError }
 }
 
 function ListingsPage({ token, canApprove, canUpdate, canExport, setError }: { token: string; canApprove: boolean; canUpdate: boolean; canExport: boolean; setError: (message: string) => void }) {
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('all');
+  const [search, setSearch] = useParam('search');
+  const [filter, setFilter] = useParam('filter','all',true);
   const path = '/listings/?search=' + encodeURIComponent(search) + (filter === 'all' ? '' : '&status=' + filter);
   const { data, loading, error } = usePage<ListingRow>(token, path);
   const action = useAction(token, setError);
@@ -382,11 +433,11 @@ function ListingsPage({ token, canApprove, canUpdate, canExport, setError }: { t
   return <div className="page-content"><PageHeading eyebrow="WORK MODERATION" title="Jobs & projects" description="Review funded work before workers can discover or apply."/><Panel title="All listings" subtitle={(data?.count ?? '—') + ' listings'} action={canExport ? <ExportButton token={token} resource="listings" setError={setError}/> : undefined}><TableTools search={search} setSearch={setSearch} placeholder="Search jobs or organizations" filter={filter} setFilter={setFilter} options={['all', 'draft', 'pending_review', 'open', 'rejected', 'paused', 'closed']}/><DataTable headers={canAct ? ['Listing', 'Employer', 'Budget', 'Listing status', 'Funding escrow', 'Created', 'Actions'] : ['Listing', 'Employer', 'Budget', 'Listing status', 'Funding escrow', 'Created']} loading={loading} empty={!data?.results.length}>{data?.results.map(item => { const path = '/listings/' + item.id + '/action/'; return <tr key={item.id}><td><b>{item.title}</b><small className="cell-sub">Listing #{item.id}</small></td><td>{item.organization_name}</td><td>{money(item.compensation_minor, item.currency)}</td><td><Status value={item.status}/></td><td><Status value={item.escrow_status ?? 'not funded'}/>{item.escrow_payment_mode === 'mock' && <small className="cell-sub">Mock escrow is funded for review; no real payment moved</small>}</td><td>{fmtDate(item.created_at)}</td>{canAct && <td><div className="row-actions">{item.status === 'pending_review' ? canApprove && <><button className="action-link" disabled={action.busy === path} onClick={() => void action.act(path, 'approve')}>Approve</button><button className="action-link danger" disabled={action.busy === path} onClick={() => void action.act(path, 'reject')}>Reject & refund</button></> : <>{canUpdate && item.status === 'open' && <button className="action-link" disabled={action.busy === path} onClick={() => void action.act(path, 'pause')}>Pause</button>}{canUpdate && (item.status === 'paused' || item.can_reopen) && <button className="action-link" disabled={action.busy === path} onClick={() => void action.act(path, 'reopen')}>Reopen</button>}{canUpdate && !['closed', 'rejected'].includes(item.status) && <button className="action-link danger" disabled={action.busy === path} onClick={() => void action.act(path, 'close')}>Close</button>}</>}</div></td>}</tr>; })}</DataTable>{action.notice && <div className="table-notice"><CheckCircle2 size={15}/>{action.notice} Refresh this page to load updated values.</div>}</Panel></div>;
 }
 
-function TasksPage({ token, canExport, setError, quality = false }: { token: string; canExport: boolean; setError: (message: string) => void; quality?: boolean }) {
-  const { data, loading, error } = useLoad<{ results: TaskRow[] }>(token, '/tasks/');
+function TasksPage({ token, canExport, setError, quality = false, disputes = false }: { token: string; canExport: boolean; setError: (message: string) => void; quality?: boolean; disputes?:boolean }) {
+  const { data, loading, error } = useLoad<{ results: TaskRow[] }>(token, disputes?'/disputes/':'/tasks/');
   useEffect(() => { if (error) setError(error); }, [error, setError]);
   const rows = (data?.results ?? []).filter(task => !quality || ['submitted', 'revision', 'disputed'].includes(task.status));
-  return <div className="page-content"><PageHeading eyebrow={quality ? 'QUALITY & REVIEW' : 'WORK MANAGEMENT'} title={quality ? 'Quality assurance' : 'Tasks'} description={quality ? 'Submitted, disputed and revision work needs human review.' : 'Assignment progress and review state across the platform.'}/><Panel title={quality ? 'Review queue' : 'Assignments'} subtitle={rows.length + ' records in the current result set'} action={canExport ? <ExportButton token={token} resource="tasks" setError={setError}/> : undefined}><DataTable headers={['Work', 'Worker', 'Status', 'Updated']} loading={loading} empty={!rows.length}>{rows.map(task => <tr key={task.id}><td><b>{task.listing__title}</b><small className="cell-sub">Assignment #{task.id}</small></td><td>{task.worker__display_name || 'Worker'}</td><td><Status value={task.status}/></td><td>{fmtDate(task.updated_at)}</td></tr>)}</DataTable></Panel></div>;
+  return <div className="page-content"><PageHeading eyebrow={quality ? 'QUALITY & REVIEW' : 'WORK MANAGEMENT'} title={disputes?'Disputes':quality ? 'Quality assurance' : 'Tasks'} description={disputes?'Most recently updated disputed assignments.':quality ? 'Submitted, disputed and revision work needs human review.' : 'Assignment progress and review state across the platform.'}/><Panel title={quality ? 'Review queue' : 'Assignments'} subtitle={rows.length + ' records in the current result set'} action={canExport ? <ExportButton token={token} resource="tasks" setError={setError}/> : undefined}><DataTable headers={['Work', 'Worker', 'Status', 'Updated']} loading={loading} empty={!rows.length}>{rows.map(task => <tr key={task.id}><td><b>{task.listing__title}</b><small className="cell-sub">Assignment #{task.id}</small></td><td>{task.worker__display_name || 'Worker'}</td><td><Status value={task.status}/></td><td>{fmtDate(task.updated_at)}</td></tr>)}</DataTable></Panel></div>;
 }
 
 function TransactionsPage({ token, resource, canExport, setError, revenue = false }: { token: string; resource: 'transactions' | 'revenue'; canExport: boolean; setError: (message: string) => void; revenue?: boolean }) {
@@ -397,7 +448,7 @@ function TransactionsPage({ token, resource, canExport, setError, revenue = fals
 }
 
 function AuditPage({ token, canExport, setError }: { token: string; canExport: boolean; setError: (message: string) => void }) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useParam('search');
   const { data, loading, error } = usePage<AuditRow>(token, '/audit-logs/?search=' + encodeURIComponent(search));
   useEffect(() => { if (error) setError(error); }, [error, setError]);
   return <div className="page-content"><PageHeading eyebrow="GOVERNANCE" title="Audit logs" description="Append-only, hash-chained records of administrative interventions."/><Panel title="Administrative activity" subtitle={(data?.count ?? '—') + ' audit events'} action={canExport ? <ExportButton token={token} resource="audit_logs" setError={setError}/> : undefined}><TableTools search={search} setSearch={setSearch} placeholder="Search action, actor or reason"/><DataTable headers={['Administrator', 'Action', 'Target', 'Reason', 'Timestamp']} loading={loading} empty={!data?.results.length}>{data?.results.map(row => <tr key={row.id}><td>{row.actor_name}</td><td><b>{row.action}</b><small className="cell-sub">{row.event_hash}</small></td><td>{row.target_type} #{row.target_id}</td><td>{row.reason || '—'}</td><td>{new Date(row.created_at).toLocaleString()}</td></tr>)}</DataTable></Panel></div>;
@@ -426,7 +477,7 @@ function HealthPage({ token, setError, live = false }: { token: string; setError
 function RoadmapPage({ page }: { page: string }) {
   const details: Record<string, [string, string]> = {
     Withdrawals: ['No withdrawal request workflow yet', 'The current finance app stores immutable ledger entries but has no payout request/provider state. This module will become actionable when withdrawal eligibility, provider callbacks and reconciliation records are implemented.'],
-    Disputes: ['Dispute workflow is not configured', 'Assignment statuses include a disputed state, but evidence, case ownership, appeals and resolution actions are not yet modeled.'],
+
     Announcements: ['Announcement publishing is not configured', 'Platform-wide notices need a content model, audience controls, delivery status and an audit trail before they can be published here.'],
     Security: ['Security controls overview', 'Administrator access currently uses an active staff account and password. Role permissions, session revocation, and the audit trail are enforced by the platform.'],
     Settings: ['Platform settings are not exposed', 'Configuration changes need typed settings, change review and audit policies before administrators can edit them here.'],

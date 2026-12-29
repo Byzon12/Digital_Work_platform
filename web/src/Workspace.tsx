@@ -12,7 +12,8 @@ type QualityReview = { id: number; submission: number; assignment: number; class
 import { currentLocation } from './location'
 import { ThemeButton, setAppearance, useAppearanceChange } from './theme'
 
-type Assignment = { work_mode:string; attendance:{id:number;started_at:string;ended_at:string|null}[]; id: number; listing: number; worker: number; status: string; payment_status: string; payment_reference: string; payment_mode: string | null; worker_amount_minor: number; platform_fee_minor: number; payout_phone: string; consent_status: string; active_time_seconds: number; return_reason: string; return_case: ReturnWorkCase | null; terms_snapshot: Record<string, unknown>; payment_updated_at: string | null; updated_at: string };
+import {Travel,type Site} from './Sites'
+type Assignment = { travel_state:string; work_mode:string; attendance:{id:number;started_at:string;ended_at:string|null}[]; id: number; listing: number; worker: number; status: string; payment_status: string; payment_reference: string; payment_mode: string | null; worker_amount_minor: number; platform_fee_minor: number; payout_phone: string; consent_status: string; active_time_seconds: number; return_reason: string; return_case: ReturnWorkCase | null; terms_snapshot: Record<string, unknown>; payment_updated_at: string | null; updated_at: string };
 type TaskFile = { id: number; file_name: string; content_type: string; size_bytes: number; download_url: string };
 type Submission = { id: number; assignment: number; worker: number; message: string; deliverable_url: string; revision_number: number; created_at: string; files: TaskFile[]; review: QualityReview | null };
 type WorkerPerformance = { quality_rating: number | null; reviewed_tasks: number; revision_count: number; revision_rate: number; rejection_count: number; rejection_rate: number; bonuses_earned_minor: number; bonus_count: number };
@@ -33,35 +34,8 @@ function requirementLabels(requirements?: Partial<DeviceRequirements> | null) {
   return [...mandatory.map(id => `${equipmentLabels[id] ?? id} required`), ...alternatives.map(group => `${group.map(id => equipmentLabels[id] ?? id).join(' or ')} required`)];
 }
 
-let refreshInFlight: Promise<string | null> | null = null;
-async function refreshWorkspaceAccessToken() {
-  if (!refreshInFlight) {
-    refreshInFlight = (async () => {
-      const refreshToken = localStorage.getItem('dwp.refresh');
-      if (!refreshToken) return null;
-      const response = await fetch(`${API}/auth/token/refresh/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh: refreshToken }) });
-      if (!response.ok) return null;
-      const pair = await response.json() as { access: string; refresh?: string };
-      localStorage.setItem('dwp.access', pair.access);
-      if (pair.refresh) localStorage.setItem('dwp.refresh', pair.refresh);
-      return pair.access;
-    })().finally(() => { refreshInFlight = null; });
-  }
-  return refreshInFlight;
-}
-async function authorizedFetch(path: string, token: string, init: RequestInit = {}) {
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${localStorage.getItem('dwp.access') || token}`);
-  let response = await fetch(`${API}${path}`, { ...init, headers });
-  if (response.status === 401) {
-    const accessToken = await refreshWorkspaceAccessToken();
-    if (accessToken) {
-      headers.set('Authorization', `Bearer ${accessToken}`);
-      response = await fetch(`${API}${path}`, { ...init, headers });
-    }
-  }
-  return response;
-}
+import {authorizedFetch} from './authorizedFetch'
+import {useParam, useSection} from './navigation'
 async function get<T>(path: string, token: string): Promise<T> {
   const response = await authorizedFetch(path, token);
   if (!response.ok) {
@@ -136,7 +110,8 @@ function SiteActions({job,token}:{job:Assignment;token:string}) {
   return <div className="task-submission">
     <p>{String(terms.description || '')}</p>
     <p>{String(terms.requirements || '')} {String(terms.task_guidelines || '')}</p>
-    <p>Workplace {String(terms.latitude)}, {String(terms.longitude)} / {terms.payment_model==='hourly'
+    {['active','revision'].includes(job.status) && <Travel token={token} id={job.id} site={terms as unknown as Site} state={job.travel_state||'assigned'}/>}
+    <p>{terms.latitude!=null && <>Workplace {String(terms.latitude)}, {String(terms.longitude)} / </>} {terms.payment_model==='hourly'
       ? amount(Number(terms.hourly_rate_minor),'KES')+' per hour, up to '+terms.max_payable_hours+' hours'
       : amount(Number(terms.fixed_budget_minor),'KES')+' fixed'} before platform fees</p>
     <button className="task-open-button" disabled={busy} onClick={()=>send()}>{open?'Check out':'Accept terms and check in'}</button>
@@ -225,8 +200,94 @@ function NotificationsCenter({ token }: { token: string }) {
   return <section className="worker-section notification-center"><div className="account-settings-heading"><div><h2>Notifications</h2><p>Updates about applications, assignments, reviews, returns, and payments.</p></div><button className="secondary-button" onClick={() => void refresh()}>Refresh</button></div>{error && <div className="workspace-load-notice" role="alert">{error}</div>}{loading ? <div className="worker-empty">Loading notifications…</div> : items.length ? items.map(item => <button key={item.id} className={`notification-item${item.is_read ? '' : ' unread'}`} onClick={() => void markRead(item)}><span className="notification-category">{item.category}</span><span className="notification-copy"><b>{item.title}</b><span>{item.message}</span><small>{new Date(item.created_at).toLocaleString()}</small></span><span className="notification-read-state">{item.is_read ? 'Read' : 'Mark read'}</span></button>) : <div className="worker-empty">You’re all caught up.</div>}</section>;
 }
 
+const filters:Record<string,string[]> = {
+  'All Tasks':[], 'Active Tasks':['active','revision'], 'Pending Tasks':['pending'],
+  'Under Review':['submitted','disputed'], 'Completed Tasks':['approved'],
+  'Hidden Tasks':[], 'Cancelled Tasks':['cancelled','returned','rejected']
+}
+type Visibility = {hidden:number[];hide_completed:boolean}
+function TaskList({token,jobs,card}:{token:string;jobs:Assignment[];card:(job:Assignment)=>React.ReactNode}) {
+  const [selection,select] = useParam('filter','All Tasks',true)
+  const filter = Object.prototype.hasOwnProperty.call(filters,selection)?selection:'All Tasks'
+  const [state,setState] = useState<Visibility>()
+  const [error,setError] = useState('')
+  const [saving,setSaving] = useState(false)
+  const path = '/assignments/visibility/'
+  useEffect(()=>{
+    let active=true
+    const refresh=()=>get<Visibility>(path,token).then(data=>{if(active){setState(data);setError('')}})
+      .catch(reason=>{if(active)setError(reason.message)})
+    if(!saving) void refresh()
+    const timer=setInterval(()=>{if(!saving && !document.hidden)void refresh()},30000)
+    return ()=>{active=false;clearInterval(timer)}
+  },[token,saving])
+  async function save(body:object){
+    setSaving(true)
+    try{setState(await post<Visibility>(path,token,body));setError('')}
+    catch(reason){setError((reason as Error).message)}
+    finally{setSaving(false)}
+  }
+  const visible = jobs.filter(job=>{
+    const hidden=job.status==='approved' && state?.hidden.includes(job.id)
+    if(filter==='Hidden Tasks')return hidden
+    if(hidden)return false
+    if(filter==='Pending Tasks')return job.status==='active' && job.consent_status==='pending'
+    return !filters[filter].length || filters[filter].includes(job.status)
+  })
+  return <><select aria-label="Filter tasks" value={filter} onChange={e=>select(e.target.value)}>
+    {Object.keys(filters).map(f=><option key={f}>{f}</option>)}</select>
+    <label><input type="checkbox" checked={!!state?.hide_completed} disabled={!state||saving}
+      onChange={e=>void save({hide_completed:e.target.checked})}/> Hide Completed Tasks</label>
+    {error && <p role="alert">{error}</p>}
+    {!state ? !error && <p>Loading tasks...</p> : !visible.length ? <p>No tasks in this view.</p> :
+      visible.map(job=><div key={job.id}>{job.status==='approved'?<>
+        <details><summary>View Task Details - {String(job.terms_snapshot.title || job.id)}</summary>{card(job)}</details>
+        {job.payment_status!=='not_due' && <details><summary>View Payment Details</summary>
+          {job.payment_status} {job.payment_reference} {amount(job.worker_amount_minor,String(job.terms_snapshot.currency || 'KES'))}</details>}
+        <button className="secondary-button" disabled={saving} onClick={()=>void save({assignment:job.id,hidden:filter!=='Hidden Tasks'})}>
+        {filter==='Hidden Tasks'?'Restore Task':'Hide Completed Task'}</button></>:card(job)}</div>)}</>
+}
+
+function Inbox({token,assignments}:{token:string;assignments:Assignment[]}){
+  const [id,select]=useParam('assignment','',true)
+  const jobs=assignments.filter(job=>job.worker)
+  return <section className="worker-section"><h2>Messages</h2>
+    {!jobs.length?<p>No assigned work yet.</p>:<select aria-label="Conversation" value={id} onChange={e=>select(e.target.value)}>
+      <option value="">Choose an assignment</option>
+      {jobs.map(job=><option key={job.id} value={job.id}>#{job.id} {String(job.terms_snapshot?.title||'')}</option>)}</select>}
+    {jobs.some(job=>String(job.id)===id)&&<Thread key={id} id={id} token={token}/>}
+  </section>
+}
+type Message={id:number;body:string;mine:boolean;created_at:string}
+function Thread({token,id}:{token:string;id:string}){
+  const path='/assignments/'+id+'/messages/'
+  const [rows,show]=useState<Message[]>()
+  const [error,fail]=useState('')
+  const [body,write]=useState('')
+  const [busy,lock]=useState(false)
+  useEffect(()=>{
+    let alive=true
+    const read=()=>get<{results:Message[]}>(path,token).then(page=>{if(alive)show(page.results)})
+      .catch(e=>{if(alive){show(undefined);fail(e.message)}})
+    if(!busy)void read()
+    const timer=setInterval(()=>{if(!document.hidden&&!busy)void read()},15000)
+    return ()=>{alive=false;clearInterval(timer)}
+  },[path,token,busy])
+  return <form className="workspace-actions" onSubmit={async e=>{
+    e.preventDefault()
+    lock(true);fail('')
+    try{await post(path,token,{body});write('')}catch(e){fail((e as Error).message)}finally{lock(false)}
+  }}>
+    <div>{rows?.map(row=><p key={row.id}><b>{row.mine?'You':'Other party'}</b> {new Date(row.created_at).toLocaleString()}<br/>{row.body}</p>)}
+    {!rows?.length&&!error&&<p>{rows?'No messages yet.':'Loading messages...'}</p>}</div>
+    {error&&<p role="alert">{error}</p>}
+    <textarea required aria-label="Message" value={body} maxLength={2000} disabled={busy} onChange={e=>write(e.target.value)}/>
+    <button className="task-open-button" disabled={busy||!body.trim()}>Send</button>
+  </form>
+}
+
 function WorkerDashboard({ hyperlocal, token, user, listings, assignments, applications, submissions, wallets, ledger, performance, onBack, onLogout, onOpenTasking, onReturnResponse, onNotice }: { hyperlocal: React.ReactNode; token: string; user: User | null; listings: Listing[]; assignments: Assignment[]; applications: Application[]; submissions: Submission[]; wallets: Wallet[]; ledger: LedgerEntry[]; performance: WorkerPerformance | null; onBack: () => void; onLogout: () => void; onOpenTasking: (id: number) => void; onReturnResponse: (caseId: number, decision: 'accept' | 'decline') => void; onNotice: (message: string) => void }) {
-  const [section, setSection] = useState('Overview');
+  const [section, setSection] = useSection('worker');
   const openListings = listings.filter(x => x.status === 'open').slice(0, 3);
   const ownWallets = wallets.filter(x => x.organization == null);
   const earnings = ownWallets.map(w => amount(w.balance_minor, w.currency)).join(' · ') || 'No wallet yet';
@@ -254,7 +315,7 @@ function WorkerDashboard({ hyperlocal, token, user, listings, assignments, appli
     <div className="worker-metrics"><article><span>{ledger.some(e => e.is_mock) ? 'Simulated earnings' : 'Earnings'}</span><b>{earnings}</b></article><article><span>Active tasks</span><b>{activeAssignments.length}</b></article><article><span>Quality rating</span><b>{performance?.quality_rating == null ? 'Not rated' : `${performance.quality_rating}%`}</b><small>{performance?.reviewed_tasks ?? 0} finalized reviews</small></article></div>
     <section className="worker-section"><h2>Recommended opportunities</h2>{openListings.length ? openListings.map(item => <button className="worker-opportunity" key={item.id} onClick={onBack}><span className="worker-opportunity-icon"><BriefcaseBusiness size={17}/></span><span className="worker-opportunity-copy"><b>{item.title}</b><small>{item.organization_name} · {item.required_workers} worker{item.required_workers === 1 ? "" : "s"} requested</small>{requirementLabels(item.device_requirements).map(rule => <small className="device-requirement-chip" key={rule}>{rule}</small>)}</span><b className="worker-opportunity-pay">{amount(item.compensation_minor, item.currency)}</b></button>) : <div className="worker-empty">No open opportunities right now. Check again soon.</div>}</section>
     <EarningsChart bars={bars} maxBar={maxBar} currency={chartCurrency}/>
-  </> : section === 'My tasks' ? <section className="worker-section"><h2>My tasks</h2>{ownAssignments.length ? ownAssignments.map(job => <WorkerAssignmentCard key={job.id} token={token} job={job} title={listingMap.get(job.listing)?.title ?? `Assignment #${job.id}`} organization={listingMap.get(job.listing)?.organization_name ?? 'Organization'} submission={submissions.filter(item => item.assignment === job.id).sort((a, b) => b.revision_number - a.revision_number)[0]} onOpenTasking={onOpenTasking} onReturnResponse={onReturnResponse}/>) : <div className="worker-empty">Your assigned work will appear here.</div>}</section> : section === 'Applications' ? <section className="worker-section"><h2>Applications</h2>{ownApplications.length ? ownApplications.map(app => { const assignment = ownAssignments.find(job => job.listing === app.listing); return <div className="worker-opportunity" key={app.id}><span className="worker-opportunity-icon"><FileText size={17}/></span><span className="worker-opportunity-copy"><b>{listingMap.get(app.listing)?.title ?? `Opportunity #${app.listing}`}</b><small>Applied {new Date(app.created_at).toLocaleDateString()}</small></span><b className="worker-opportunity-pay">{assignment?.status === 'returned' ? 'Returned' : app.status}</b>{assignment && assignment.work_mode !== 'onsite' && ['active', 'revision'].includes(assignment.status) && <button className="task-open-button" onClick={() => onOpenTasking(assignment.id)}>Open tasking workspace</button>}</div>; }) : <div className="worker-empty">Your submitted applications will appear here.</div>}</section> : section === 'Earnings' ? <><div className="worker-metrics worker-metrics-single"><article><span>{ledger.some(e => e.is_mock) ? 'Simulated balance' : 'Available balance'}</span><b>{earnings}</b></article></div><section className="worker-section"><h2>Payment tracking</h2>{ownAssignments.filter(job => job.payment_status !== 'not_due').map(job => <p key={job.id}>{listingMap.get(job.listing)?.title ?? `Assignment #${job.id}`}: {job.payment_status === 'paid' ? (job.payment_mode === 'mock' ? 'Mock payout recorded; no money sent' : `Recorded paid (${job.payment_reference})`) : 'M-Pesa payout processing or reconciliation'}</p>)}</section><EarningsChart bars={bars} maxBar={maxBar} currency={chartCurrency}/><section className="worker-section"><h2>Performance and quality</h2><div className="worker-metrics"><article><span>Finalized quality rating</span><b>{performance?.quality_rating == null ? 'Not rated' : `${performance.quality_rating}%`}</b></article><article><span>Reviewed tasks</span><b>{performance?.reviewed_tasks ?? 0}</b></article><article><span>Bonuses received</span><b>{amount(performance?.bonuses_earned_minor ?? 0, 'KES')}</b></article></div><p>{performance?.revision_count ?? 0} revision requests · {performance?.rejection_count ?? 0} rejected submissions. Returned incomplete assignments are not scored as failed work.</p></section></> : section === 'Profile' || section === 'Settings' ? <AccountSettings token={token} accountType="worker" onLogout={onLogout} onNotice={onNotice}/> : section === 'Messages' ? <section className="worker-section"><h2>Messages</h2><div className="worker-empty">Worker conversations will appear here when messaging is available.</div></section> : <section className="worker-section"><h2>Find work</h2>{openListings.length ? openListings.map(item => <button className="worker-opportunity" key={item.id} onClick={onBack}><span className="worker-opportunity-icon"><BriefcaseBusiness size={17}/></span><span className="worker-opportunity-copy"><b>{item.title}</b><small>{item.organization_name} · {item.required_workers} worker{item.required_workers === 1 ? "" : "s"} requested</small>{requirementLabels(item.device_requirements).map(rule => <small className="device-requirement-chip" key={rule}>{rule}</small>)}</span><b className="worker-opportunity-pay">{amount(item.compensation_minor, item.currency)}</b></button>) : <div className="worker-empty">No open opportunities right now.</div>}</section>;
+  </> : section === 'My tasks' ? <section className="worker-section"><h2>My tasks</h2><TaskList token={token} jobs={ownAssignments} card={job => <WorkerAssignmentCard key={job.id} token={token} job={job} title={listingMap.get(job.listing)?.title ?? `Assignment #${job.id}`} organization={listingMap.get(job.listing)?.organization_name ?? 'Organization'} submission={submissions.filter(item => item.assignment === job.id).sort((a, b) => b.revision_number - a.revision_number)[0]} onOpenTasking={onOpenTasking} onReturnResponse={onReturnResponse}/>}/></section> : section === 'Applications' ? <section className="worker-section"><h2>Applications</h2>{ownApplications.length ? ownApplications.map(app => { const assignment = ownAssignments.find(job => job.listing === app.listing); return <div className="worker-opportunity" key={app.id}><span className="worker-opportunity-icon"><FileText size={17}/></span><span className="worker-opportunity-copy"><b>{listingMap.get(app.listing)?.title ?? `Opportunity #${app.listing}`}</b><small>Applied {new Date(app.created_at).toLocaleDateString()}</small></span><b className="worker-opportunity-pay">{assignment?.status === 'returned' ? 'Returned' : app.status}</b>{assignment && assignment.work_mode !== 'onsite' && ['active', 'revision'].includes(assignment.status) && <button className="task-open-button" onClick={() => onOpenTasking(assignment.id)}>Open tasking workspace</button>}</div>; }) : <div className="worker-empty">Your submitted applications will appear here.</div>}</section> : section === 'Earnings' ? <><div className="worker-metrics worker-metrics-single"><article><span>{ledger.some(e => e.is_mock) ? 'Simulated balance' : 'Available balance'}</span><b>{earnings}</b></article></div><section className="worker-section"><h2>Payment tracking</h2>{ownAssignments.filter(job => job.payment_status !== 'not_due').map(job => <p key={job.id}>{listingMap.get(job.listing)?.title ?? `Assignment #${job.id}`}: {job.payment_status === 'paid' ? (job.payment_mode === 'mock' ? 'Mock payout recorded; no money sent' : `Recorded paid (${job.payment_reference})`) : 'M-Pesa payout processing or reconciliation'}</p>)}</section><EarningsChart bars={bars} maxBar={maxBar} currency={chartCurrency}/><section className="worker-section"><h2>Performance and quality</h2><div className="worker-metrics"><article><span>Finalized quality rating</span><b>{performance?.quality_rating == null ? 'Not rated' : `${performance.quality_rating}%`}</b></article><article><span>Reviewed tasks</span><b>{performance?.reviewed_tasks ?? 0}</b></article><article><span>Bonuses received</span><b>{amount(performance?.bonuses_earned_minor ?? 0, 'KES')}</b></article></div><p>{performance?.revision_count ?? 0} revision requests · {performance?.rejection_count ?? 0} rejected submissions. Returned incomplete assignments are not scored as failed work.</p></section></> : section === 'Profile' || section === 'Settings' ? <AccountSettings token={token} accountType="worker" onLogout={onLogout} onNotice={onNotice}/> : section === 'Messages' ? <Inbox token={token} assignments={assignments}/> : <section className="worker-section"><h2>Find work</h2>{openListings.length ? openListings.map(item => <button className="worker-opportunity" key={item.id} onClick={onBack}><span className="worker-opportunity-icon"><BriefcaseBusiness size={17}/></span><span className="worker-opportunity-copy"><b>{item.title}</b><small>{item.organization_name} · {item.required_workers} worker{item.required_workers === 1 ? "" : "s"} requested</small>{requirementLabels(item.device_requirements).map(rule => <small className="device-requirement-chip" key={rule}>{rule}</small>)}</span><b className="worker-opportunity-pay">{amount(item.compensation_minor, item.currency)}</b></button>) : <div className="worker-empty">No open opportunities right now.</div>}</section>;
   const mobileNavigation = navigation.filter(item => ['Overview', 'My tasks', 'Applications', 'Earnings', 'Notifications', 'Settings'].includes(item.label));
   return <main className="worker-dashboard"><aside className="worker-sidebar"><button className="worker-brand" onClick={onBack}><img className="workspace-dwp-mark" src="/dwp-mark.png" alt="DWP"/><span className="workspace-dwp-name">Worker Portal</span></button><nav>{navigation.map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => navTo(label)}><Icon size={16}/>{label}</button>)}</nav><div className="worker-sidebar-user"><CircleHelp size={16}/><span>{user?.display_name || user?.username || 'Worker'}</span></div></aside><div className="worker-main"><header className="worker-topbar"><button className="worker-mobile-brand" onClick={onBack}><img className="workspace-dwp-mark" src="/dwp-mark.png" alt="DWP"/><span>DWP</span></button><span>Worker dashboard</span><div><ThemeButton save={theme => patch('/me/', token, {preferences:{theme}})}/><button aria-label="Notifications" onClick={() => setSection('Notifications')}><Bell size={16}/></button><button aria-label="Profile" onClick={() => setSection('Profile')}><UserCircle size={17}/></button></div></header><div className="worker-content">{activeContent}</div><nav className="worker-mobile-nav">{mobileNavigation.map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => navTo(label)}><Icon size={17}/><span>{label === 'My tasks' ? 'Tasks' : label}</span></button>)}</nav></div></main>;
 }
@@ -309,7 +370,7 @@ function ApplicantCap({listing, busy, save}: {
 }
 
 function EmployerDashboard({ hyperlocal, token, user, listings, assignments, applications, submissions, wallets, ledger, memberships, onPost, onFund, onCapacityChange, onDecide, onReview, onReturnedAction, onLogout, onNotice, busy }: { hyperlocal: React.ReactNode; token: string; user: User | null; listings: Listing[]; assignments: Assignment[]; applications: Application[]; submissions: Submission[]; wallets: Wallet[]; ledger: LedgerEntry[]; memberships: Membership[]; onPost: () => void; onFund: (listing: Listing) => void; onCapacityChange: (listing: Listing, capacity: number | null) => Promise<Listing>; onDecide: (app: Application, decision: 'accepted' | 'declined') => void; onReview: (job: Assignment, payload: ReviewPayload) => void; onReturnedAction: (caseId: number, action: 'message' | 'resolve' | 'offer_back' | 'reassign' | 'escalate', message: string, applicationId?: number) => void; onLogout: () => void; onNotice: (message: string) => void; busy: number | null }) {
-  const [section, setSection] = useState('Overview');
+  const [section, setSection] = useSection('employer');
   const orgIds = new Set(memberships.filter(m => m.is_active && ['owner', 'manager'].includes(m.role)).map(m => m.organization));
   const hasEmployerOrganization = orgIds.size > 0;
   const orgNames = memberships.filter(m => m.is_active && ['owner', 'manager'].includes(m.role)).map(m => m.organization_name);
@@ -355,7 +416,7 @@ function EmployerDashboard({ hyperlocal, token, user, listings, assignments, app
   else if (section === 'Finance') content = <><section className="worker-section"><h2>{orgLedger.some(e => e.is_mock) ? 'Simulated organization balance' : 'Organization balance'}</h2>{orgWallets.length ? orgWallets.map(w => card(w.currency, orgNames.join(', '), amount(w.balance_minor, w.currency), Banknote)) : <div className="worker-empty">Organization wallets will appear here when finance accounts are set up.</div>}</section><section className="worker-section"><h2>Work payments</h2><p>Approved submissions record the 75% worker share and 25% DWP fee. Mock mode is simulated and sends no money; live mode waits for Daraja confirmation.</p>{work.filter(job => job.payment_status !== 'not_due').length ? work.filter(job => job.payment_status !== 'not_due').map(job => <div className="workspace-row" key={job.id}><div className="workspace-row-main"><b>{jobMap.get(job.listing)?.title ?? `Assignment #${job.id}`}</b><span>Worker #{job.worker}{job.payment_reference ? ` · ${job.payment_reference}` : ''}</span></div><span className={`status-pill status-${job.payment_status}`}>{job.payment_status === 'pending' ? 'M-Pesa processing' : job.payment_status === 'failed' ? 'Payout failed' : job.payment_reference.startsWith('MOCK-') ? 'Mock recorded; no money sent' : 'Paid'}</span></div>) : <div className="worker-empty">Approved work awaiting payment will appear here.</div>}</section><section className="worker-section"><h2>Recent ledger transactions</h2>{orgLedger.length ? orgLedger.slice(0, 12).map(e => card(e.memo || e.kind, new Date(e.created_at).toLocaleDateString(), amount(e.credit_minor - e.debit_minor, e.currency), Banknote)) : <div className="worker-empty">No ledger transactions recorded yet.</div>}</section></>;
   else if (section === 'Settings') content = <AccountSettings token={token} accountType="employer" onLogout={onLogout} onNotice={onNotice}/>;
   else if (section === 'Notifications') content = <NotificationsCenter token={token}/>;
-  else content = <section className="worker-section"><h2>Messages</h2><div className="worker-empty">Worker conversations will appear here when messaging is available.</div></section>;
+  else content = <Inbox token={token} assignments={assignments}/>;
   const mobileNavigation = nav.filter(item => ['Overview', 'Projects', 'Applications', 'Submissions', 'Returned work', 'Finance', 'Notifications', 'Settings'].includes(item.label));
   return <main className="worker-dashboard employer-dashboard"><aside className="worker-sidebar"><div className="worker-brand"><img className="workspace-dwp-mark" src="/dwp-mark.png" alt="DWP"/><span className="workspace-dwp-name">Employer Portal</span></div><nav>{nav.map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => label === 'Post work' ? onPost() : label === 'Log out' ? onLogout() : setSection(label)}><Icon size={16}/>{label}</button>)}</nav><div className="worker-sidebar-user"><CircleHelp size={16}/><span>{orgNames.join(', ') || user?.display_name || 'Employer'}</span></div></aside><div className="worker-main"><header className="worker-topbar"><span className="employer-mobile-brand"><img className="workspace-dwp-mark" src="/dwp-mark.png" alt="DWP"/><span>DWP</span></span><span>{section === 'Post work' ? 'Employer workspace' : `Employer · ${section}`}</span><div><ThemeButton save={theme => patch('/me/', token, {preferences:{theme}})}/><button aria-label="Messages" onClick={() => setSection('Messages')}><MessageCircle size={16}/></button><button aria-label="Workforce" onClick={() => setSection('Workforce')}><Users size={17}/></button></div></header><div className="worker-content">{content}</div><nav className="worker-mobile-nav employer-mobile-nav">{mobileNavigation.map(({ label, icon: Icon }) => <button key={label} className={section === label ? 'active' : ''} onClick={() => setSection(label)}><Icon size={17}/><span>{label}</span></button>)}</nav></div></main>;
 }
@@ -424,14 +485,16 @@ function SubmissionsCenter({ token, assignments, listings, submissions, applicat
   onReturnedAction: (caseId: number, action: 'message' | 'resolve' | 'offer_back' | 'reassign' | 'escalate', message: string, applicationId?: number) => void;
   defaultReturned?: boolean;
 }) {
-  const [tab, setTab] = useState<'pending' | 'approved' | 'revisions' | 'rejected' | 'history'>('pending');
-  const [returnedOnly, setReturnedOnly] = useState(defaultReturned);
+  const [review, setTab] = useParam('tab','pending',true)
+  const tab = ['approved','revisions','rejected','history'].includes(review) ? review : 'pending'
+  const [view, setView] = useParam('view',defaultReturned ? 'returned' : 'reviews',true)
+  const returnedOnly = view === 'returned'
   const listingMap = new Map(listings.map(item => [item.id, item]));
   const latestSubmission = (assignment: Assignment) => submissions.filter(item => item.assignment === assignment.id).sort((a, b) => b.revision_number - a.revision_number)[0];
   const returned = assignments.filter(item => item.status === 'returned' && item.return_case);
   const reviewHistory = submissions.filter(item => item.review);
   const filteredAssignments = assignments.filter(item => tab === 'pending' ? item.status === 'submitted' : tab === 'approved' ? item.status === 'approved' : tab === 'revisions' ? item.status === 'revision' : tab === 'rejected' ? item.status === 'rejected' : reviewHistory.some(submission => submission.assignment === item.id));
-  return <section className="worker-section employer-review-center"><div className="employer-review-center-heading"><div><span className="workspace-kicker">QUALITY ASSURANCE</span><h2>{returnedOnly ? 'Returned Work Center' : 'Work Review Center'}</h2><p>Inspect submissions, record a standardized quality rating, and keep return cases moving.</p></div><button className="secondary-button" onClick={() => setReturnedOnly(value => !value)}>{returnedOnly ? 'Back to reviews' : `Returned work (${returned.length})`}</button></div>{returnedOnly ? returned.length ? returned.map(assignment => <ReturnedWorkCard key={assignment.id} token={token} assignment={assignment} listing={listingMap.get(assignment.listing)} applications={applications} busy={busy === assignment.id} onAction={onReturnedAction}/>) : <div className="worker-empty">No voluntarily returned assignments need attention.</div> : <><div className="employer-review-tabs">{([['pending', 'Pending review'], ['approved', 'Approved'], ['revisions', 'Revisions'], ['rejected', 'Rejected'], ['history', 'Review history']] as const).map(([value, label]) => <button key={value} className={tab === value ? 'active' : ''} onClick={() => setTab(value)}>{label}</button>)}</div>{tab === 'history' ? reviewHistory.length ? reviewHistory.map(submission => { const assignment = assignments.find(item => item.id === submission.assignment); if (!assignment) return null; return <SubmissionReviewCard key={`${assignment.id}-${submission.id}`} token={token} assignment={assignment} listing={listingMap.get(assignment.listing)} submission={submission} busy={busy === assignment.id} onReview={onReview}/>; }) : <div className="worker-empty">No finalized review history is available.</div> : filteredAssignments.length ? filteredAssignments.map(assignment => <SubmissionReviewCard key={assignment.id} token={token} assignment={assignment} listing={listingMap.get(assignment.listing)} submission={latestSubmission(assignment)} busy={busy === assignment.id} onReview={onReview}/>) : <div className="worker-empty">{tab === 'pending' ? 'No submissions are waiting for review.' : `No ${tab} work to show.`}</div>}</>}</section>;
+  return <section className="worker-section employer-review-center"><div className="employer-review-center-heading"><div><span className="workspace-kicker">QUALITY ASSURANCE</span><h2>{returnedOnly ? 'Returned Work Center' : 'Work Review Center'}</h2><p>Inspect submissions, record a standardized quality rating, and keep return cases moving.</p></div><button className="secondary-button" onClick={() => setView(returnedOnly ? 'reviews' : 'returned')}>{returnedOnly ? 'Back to reviews' : `Returned work (${returned.length})`}</button></div>{returnedOnly ? returned.length ? returned.map(assignment => <ReturnedWorkCard key={assignment.id} token={token} assignment={assignment} listing={listingMap.get(assignment.listing)} applications={applications} busy={busy === assignment.id} onAction={onReturnedAction}/>) : <div className="worker-empty">No voluntarily returned assignments need attention.</div> : <><div className="employer-review-tabs">{([['pending', 'Pending review'], ['approved', 'Approved'], ['revisions', 'Revisions'], ['rejected', 'Rejected'], ['history', 'Review history']] as const).map(([value, label]) => <button key={value} className={tab === value ? 'active' : ''} onClick={() => setTab(value)}>{label}</button>)}</div>{tab === 'history' ? reviewHistory.length ? reviewHistory.map(submission => { const assignment = assignments.find(item => item.id === submission.assignment); if (!assignment) return null; return <SubmissionReviewCard key={`${assignment.id}-${submission.id}`} token={token} assignment={assignment} listing={listingMap.get(assignment.listing)} submission={submission} busy={busy === assignment.id} onReview={onReview}/>; }) : <div className="worker-empty">No finalized review history is available.</div> : filteredAssignments.length ? filteredAssignments.map(assignment => <SubmissionReviewCard key={assignment.id} token={token} assignment={assignment} listing={listingMap.get(assignment.listing)} submission={latestSubmission(assignment)} busy={busy === assignment.id} onReview={onReview}/>) : <div className="worker-empty">{tab === 'pending' ? 'No submissions are waiting for review.' : `No ${tab} work to show.`}</div>}</>}</section>;
 }
 
 export default function Workspace({ hyperlocal, token, user, initialRole, onBack, onPost, onLogout, onOpenTasking, onNotice }: Props) {

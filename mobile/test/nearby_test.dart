@@ -78,6 +78,10 @@ void main() {
         await tester.enterText(fields.at(2), '150');
         await tester.tap(find.text('Create and reserve mock budget'));
         await tester.pumpAndSettle();
+        if (mode == 'onsite') {
+          await tester.tap(find.text('Confirm actual worksite'));
+          await tester.pumpAndSettle();
+        }
         expect(post?['work_mode'], mode);
         expect(post?['latitude'], mode == 'onsite' ? -1.29 : null);
         expect(post?['longitude'], mode == 'onsite' ? 36.82 : null);

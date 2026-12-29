@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:geolocator/geolocator.dart';
 import 'dart:convert';
+import 'locations.dart';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform;
@@ -131,6 +132,8 @@ class Listing {
       required this.company,
       required this.description,
       this.requirements = '',
+      this.area = '',
+      this.distance,
       required this.currency,
       required this.compensation,
       required this.mode,
@@ -143,6 +146,8 @@ class Listing {
   final String company;
   final String description;
   final String requirements;
+  final String area;
+  final int? distance;
   final String currency;
   final int compensation;
   final String mode;
@@ -155,6 +160,8 @@ class Listing {
       title: json['title'] as String,
       company: json['organization_name'] as String? ?? 'Organization',
       description: json['description'] as String,
+      area: json['location'] ?? '',
+      distance: json['distance_band_m'],
       requirements: json['requirements'] as String? ?? '',
       currency: json['currency'] as String,
       compensation: json['compensation_minor'] as int,
@@ -200,7 +207,93 @@ class MarketplaceScreen extends StatefulWidget {
   State<MarketplaceScreen> createState() => _MarketplaceScreenState();
 }
 
-class _MarketplaceScreenState extends State<MarketplaceScreen> {
+class _MarketplaceScreenState extends State<MarketplaceScreen>
+    with WidgetsBindingObserver {
+  static const navKey = 'dwp.navigation.v1';
+  static const employerScreens = [
+    'Overview',
+    'Projects',
+    'Talent',
+    'Applications',
+    'Submissions',
+    'Returned work',
+    'Workforce',
+    'Finance',
+    'Messages',
+    'Settings',
+  ];
+  final searchController = TextEditingController();
+  SharedPreferences? navStore;
+  bool restorePending = true;
+
+  void _rememberScreen() {
+    if (token == null || userId == null || restorePending) return;
+    navStore?.setString(
+        navKey,
+        jsonEncode({
+          'id': userId,
+          'role': employerMode ? 'employer' : 'worker',
+          'tab': tab,
+          'filter': taskFilter,
+          'section': employerSection,
+          'search': search,
+        }));
+  }
+
+  void _navigate(VoidCallback change) {
+    setState(change);
+    _rememberScreen();
+  }
+
+  // Called only after /me/ and active memberships have been fetched.
+  void _restoreScreen() {
+    final manager = memberships.any((m) =>
+        m['is_active'] == true && ['owner', 'manager'].contains(m['role']));
+    if (restorePending) {
+      restorePending = false;
+      tab = 1;
+      employerSection = 'Overview';
+      search = '';
+      Map<String, dynamic> saved = {};
+      try {
+        final raw = jsonDecode(navStore?.getString(navKey) ?? '{}');
+        if (raw is Map<String, dynamic>) saved = raw;
+      } on FormatException {
+        navStore?.remove(navKey);
+      }
+      if (saved['id'] == userId &&
+          saved['role'] == (employerMode ? 'employer' : 'worker')) {
+        if (filters.containsKey(saved['filter'])) taskFilter = saved['filter'];
+        final index = saved['tab'];
+        if (index is int && index >= 0 && index <= (employerMode ? 1 : 5))
+          tab = index;
+        if (employerMode && employerScreens.contains(saved['section'])) {
+          employerSection = saved['section'] as String;
+        }
+        if (saved['search'] is String) search = saved['search'];
+      }
+      searchController.text = search;
+    }
+    if (employerMode &&
+        !manager &&
+        !['Settings', 'Overview'].contains(employerSection)) {
+      employerSection = 'Overview';
+    }
+    _rememberScreen();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _rememberScreen();
+    } else if (mounted &&
+        token != null &&
+        !workspaceLoading &&
+        userId != null) {
+      unawaited(_loadWorkspace());
+    }
+  }
+
   List<Listing> listings = [];
   bool loading = true;
   String? error;
@@ -262,6 +355,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     previousFlutterErrorHandler = FlutterError.onError;
     telemetryFlutterErrorHandler = (details) {
       previousFlutterErrorHandler?.call(details);
@@ -277,6 +371,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   void dispose() {
     clientTelemetryTimer?.cancel();
     notificationsTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    searchController.dispose();
     displayNameController.dispose();
     firstNameController.dispose();
     lastNameController.dispose();
@@ -301,8 +397,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         }
       } catch (_) {}
       final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      navStore = prefs;
       token = prefs.getString('access');
-      if (token != null && mounted) setState(() => tab = 1);
       final response = await http.get(Uri.parse('$apiBase/listings/'));
       if (response.statusCode >= 400)
         throw Exception('Could not load opportunities.');
@@ -313,7 +410,6 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             .toList();
         loading = false;
       });
-      if (token != null) await _loadWorkspace();
     } catch (e) {
       if (mounted)
         setState(() {
@@ -321,6 +417,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           loading = false;
         });
     }
+    if (mounted && token != null) await _loadWorkspace();
   }
 
   Future<bool?> _chooseAccountType(String action) => showDialog<bool>(
@@ -363,6 +460,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           ));
 
   Future<void> _logout({bool expired = false}) async {
+    if (expired) _rememberScreen();
+    restorePending = true;
     sessionGeneration++;
     token = null;
     clientTelemetryTimer?.cancel();
@@ -371,13 +470,20 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     clientTelemetrySessionId = null;
     clientUptime = Stopwatch();
     final prefs = await SharedPreferences.getInstance();
+    if (!expired) await prefs.remove(navKey);
     await prefs.remove('access');
     await prefs.remove('refresh');
     if (!mounted) return;
     setState(() {
+      taskFilter = 'All Tasks';
+      visibility = null;
       sessionExpired = expired;
       workspaceError = null;
       userId = null;
+      employerSection = 'Overview';
+      search = '';
+      searchController.clear();
+      notifications = [];
       wallets = [];
       memberships = [];
       ledger = [];
@@ -439,6 +545,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       sessionGeneration++;
       sessionExpired = false;
+      restorePending = true;
       token = body['access'] as String;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('access', token!);
@@ -527,6 +634,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       final body = jsonDecode(pair.body) as Map<String, dynamic>;
       sessionGeneration++;
       sessionExpired = false;
+      restorePending = true;
       token = body['access'] as String;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('access', token!);
@@ -560,7 +668,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final p = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 30)));
-    return {'latitude': p.latitude, 'longitude': p.longitude};
+    return {
+      'latitude': p.latitude,
+      'longitude': p.longitude,
+      'accuracy': p.accuracy
+    };
   }
 
   bool _locating = false;
@@ -604,7 +716,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           child: ListTile(
                               title: Text(item.title),
                               subtitle: Text(
-                                  '${item.company} / ${item.pay}\n${item.description}'),
+                                  '${item.company} / ${item.pay}\n${item.area} ${item.distance == null ? '' : 'Within ${item.distance} m / about ${(item.distance! / 75).ceil()} min walking (straight-line estimate)'}\n${item.description}'),
                               trailing: const Text('Apply'),
                               onTap: () => Navigator.pop(sheet, item))),
                   ]));
@@ -648,6 +760,95 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             .showSnackBar(SnackBar(content: Text('$e')));
     }
     if (mounted) await _loadWorkspace();
+  }
+
+  Widget conversation(Map<String, dynamic> job) {
+    final path = '/assignments/${job["id"]}/messages/';
+    return TextButton.icon(
+        icon: const Icon(Icons.chat_outlined),
+        label: Text('Messages #${job["id"]}'),
+        onPressed: () async {
+          final controller = TextEditingController();
+          final generation = sessionGeneration;
+          var rows = _authorizedGet(path);
+          var busy = false;
+          String error = '';
+          await showDialog<void>(
+              context: context,
+              builder: (ctx) => StatefulBuilder(
+                  builder: (ctx, refresh) => AlertDialog(
+                          title: Text('Assignment #${job["id"]}'),
+                          content: SizedBox(
+                              width: 400,
+                              child: SingleChildScrollView(
+                                  child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                    FutureBuilder<dynamic>(
+                                        future: rows,
+                                        builder: (_, snap) {
+                                          if (snap.hasError)
+                                            return Text(snap.error.toString());
+                                          if (!snap.hasData)
+                                            return const CircularProgressIndicator();
+                                          final items = _results(snap.data);
+                                          return Column(children: [
+                                            if (items.isEmpty)
+                                              const Text('No messages yet.'),
+                                            for (final row in items)
+                                              ListTile(
+                                                  title: Text(row['body']),
+                                                  subtitle: Text(
+                                                      '${row["mine"] ? "You" : "Other party"} / ${row["created_at"]}'))
+                                          ]);
+                                        }),
+                                    TextField(
+                                        controller: controller,
+                                        maxLength: 2000,
+                                        enabled: !busy,
+                                        decoration: const InputDecoration(
+                                            labelText: 'Message')),
+                                    if (error.isNotEmpty) Text(error)
+                                  ]))),
+                          actions: [
+                            TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('Close')),
+                            TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () => refresh(
+                                        () => rows = _authorizedGet(path)),
+                                child: const Text('Refresh')),
+                            FilledButton(
+                                onPressed: busy
+                                    ? null
+                                    : () async {
+                                        if (controller.text.trim().isEmpty ||
+                                            generation != sessionGeneration)
+                                          return;
+                                        refresh(() {
+                                          busy = true;
+                                          error = '';
+                                        });
+                                        try {
+                                          await _authorizedJson(path, 'POST',
+                                              {'body': controller.text});
+                                          if (ctx.mounted &&
+                                              generation == sessionGeneration) {
+                                            controller.clear();
+                                            rows = _authorizedGet(path);
+                                          }
+                                        } catch (e) {
+                                          error = e.toString();
+                                        }
+                                        if (ctx.mounted)
+                                          refresh(() => busy = false);
+                                      },
+                                child: const Text('Send'))
+                          ])));
+          controller.dispose();
+        });
   }
 
   Widget _attendanceLog(Map<String, dynamic> job) {
@@ -1403,6 +1604,36 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           .cast<Map<String, dynamic>>();
   int _syncVersion = 0;
 
+  static const visibilityPath = '/assignments/visibility/';
+  static const filters = <String, List<String>>{
+    'All Tasks': [],
+    'Active Tasks': ['active', 'revision'],
+    'Pending Tasks': ['pending'],
+    'Under Review': ['submitted', 'disputed'],
+    'Completed Tasks': ['approved'],
+    'Hidden Tasks': [],
+    'Cancelled Tasks': ['cancelled', 'returned', 'rejected']
+  };
+  String taskFilter = 'All Tasks';
+  Map<String, dynamic>? visibility;
+  bool savingVisibility = false;
+  Future<void> saveVisibility(Map<String, dynamic> change) async {
+    final generation = sessionGeneration;
+    setState(() => savingVisibility = true);
+    _syncVersion++;
+    try {
+      final saved = await _authorizedJson(visibilityPath, 'POST', change);
+      if (mounted && generation == sessionGeneration)
+        setState(() => visibility = saved);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => savingVisibility = false);
+    }
+  }
+
   Future<void> _syncWork() async {
     if (workspaceLoading || token == null) return;
     final version = ++_syncVersion;
@@ -1411,12 +1642,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         _authorizedGet('/assignments/'),
         _authorizedGet('/applications/'),
         _authorizedGet('/submissions/'),
+        if (!employerMode) _authorizedGet(visibilityPath),
       ]);
       if (!mounted || token == null || version != _syncVersion) return;
       setState(() {
         assignments = _results(data[0]);
         applications = _results(data[1]);
         submissions = _results(data[2]);
+        if (!employerMode && !savingVisibility) visibility = data[3];
       });
     } catch (_) {
       // Retain the last successful snapshot until the next refresh.
@@ -1432,6 +1665,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       workspaceError = null;
     });
     try {
+      navStore ??= await SharedPreferences.getInstance();
       final account = await _authorizedGet('/me/');
       if (!mounted || generation != sessionGeneration) return;
       final appearance = account['preferences']?['theme'];
@@ -1448,9 +1682,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         _authorizedGet('/listings/'),
         _authorizedGet('/ledger/?scope=personal'),
         _authorizedGet('/ledger/?scope=organization'),
-        _authorizedGet('/submissions/')
+        _authorizedGet('/submissions/'),
+        if (account['account_type'] == 'worker') _authorizedGet(visibilityPath)
       ]);
       if (!mounted || generation != sessionGeneration) return;
+      final restoring = restorePending;
       setState(() {
         userId = values[0]['id'] as int?;
         employerMode = values[0]['account_type'] == 'employer';
@@ -1462,7 +1698,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             _results(values[5]).map((item) => Listing.fromJson(item)).toList();
         ledger = [..._results(values[6]), ..._results(values[7])];
         submissions = _results(values[8]);
+        if (!employerMode) visibility = values[9];
+        _restoreScreen();
       });
+      if (restoring &&
+          ((!employerMode && tab == 5) ||
+              (employerMode && tab != 0 && employerSection == 'Settings'))) {
+        unawaited(_loadAccountSettings());
+      }
       unawaited(_refreshNotifications());
       if (!employerMode) unawaited(_refreshWorkerPerformance());
       notificationsTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
@@ -2115,7 +2358,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     var workMode = initialMode;
     bool findingSite = false;
     String? siteError;
-    Map<String, double> point = {};
+    Map<String, dynamic> point = {};
     bool hourly = false;
     final hours = TextEditingController(text: '1');
     final payerPhone = TextEditingController();
@@ -2191,7 +2434,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           padding: const EdgeInsets.only(top: 8, bottom: 12),
                           child: Text(
                               workMode == 'onsite'
-                                  ? 'Post at the workplace. Workers within 500 m can apply after funding and approval.'
+                                  ? 'Confirm the worksite before posting. Workers within 500 m can apply after funding and approval.'
                                   : workMode == 'hybrid'
                                       ? 'Combine remote and in-person work. Use the web workspace for digital tasks.'
                                       : 'Workers complete digital tasks on the web.',
@@ -2347,7 +2590,19 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                       siteError = null;
                                     });
                                     try {
-                                      point = await _location();
+                                      final confirmed = await Navigator.of(
+                                              context)
+                                          .push<Map<String, dynamic>>(
+                                              MaterialPageRoute(
+                                                  builder: (_) => SitePicker(
+                                                      _location,
+                                                      _authorizedJson)));
+                                      if (confirmed == null) {
+                                        if (context.mounted)
+                                          setDialog(() => findingSite = false);
+                                        return;
+                                      }
+                                      point = confirmed;
                                     } catch (e) {
                                       if (context.mounted)
                                         setDialog(() {
@@ -2389,6 +2644,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         'access_mode': workMode == 'onsite' ? 'application' : 'hybrid',
         'work_mode': workMode,
         ...point,
+        if (workMode == 'onsite') 'site_confirmed': true,
         if (workMode == 'onsite' && hourly) ...{
           'payment_model': 'hourly',
           'hourly_rate_minor':
@@ -2396,7 +2652,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           'estimated_duration_hours': hours.text,
           'max_payable_hours': hours.text,
         },
-        'location': '',
+        'location': point['location'] ?? '',
         'status': 'draft'
       }) as Map<String, dynamic>;
     } catch (e) {
@@ -2416,14 +2672,20 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             {'phone_number': paymentMode == 'daraja' ? values[5] : ''}));
     if (funded.statusCode >= 400) {
       final error = jsonDecode(funded.body) as Map<String, dynamic>;
-      setState(() => employerSection = 'Projects');
+      _navigate(() {
+        tab = 1;
+        employerSection = 'Projects';
+      });
       await _loadWorkspace();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(error['detail'] as String? ??
               'Work was saved, but M-Pesa funding could not start.')));
       return;
     }
-    setState(() => employerSection = 'Projects');
+    _navigate(() {
+      tab = 1;
+      employerSection = 'Projects';
+    });
     final funding = jsonDecode(funded.body) as Map<String, dynamic>;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(funding['detail'] as String? ??
@@ -2522,6 +2784,16 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         m['is_active'] == true && ['owner', 'manager'].contains(m['role']));
     final ownAssignments =
         assignments.where((a) => a['worker'] == userId).toList();
+    final visibleTasks = ownAssignments.where((job) {
+      final hidden = job['status'] == 'approved' &&
+          (visibility?['hidden'] as List? ?? []).contains(job['id']);
+      if (taskFilter == 'Hidden Tasks') return hidden;
+      if (hidden) return false;
+      if (taskFilter == 'Pending Tasks')
+        return job['status'] == 'active' && job['consent_status'] == 'pending';
+      return taskFilter == 'All Tasks' ||
+          filters[taskFilter]!.contains(job['status']);
+    }).toList();
     final ownApplications =
         applications.where((a) => a['worker'] == userId).toList();
     final qualityRating = workerPerformance?['quality_rating'];
@@ -2627,7 +2899,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                             color: Color(0xFF64748B)))),
                 IconButton(
                     onPressed: () {
-                      setState(() {
+                      _navigate(() {
                         if (employerMode) {
                           employerSection = 'Settings';
                         } else {
@@ -2720,11 +2992,27 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 _earningsChart(),
               ] else if (tab == 2 && !employerMode) ...[
                 _sectionTitle('Active and recent tasks'),
-                if (ownAssignments.isEmpty)
+                DropdownButton<String>(
+                    value: taskFilter,
+                    isExpanded: true,
+                    items: [
+                      for (final f in filters.keys)
+                        DropdownMenuItem(value: f, child: Text(f))
+                    ],
+                    onChanged: (f) {
+                      if (f != null) _navigate(() => taskFilter = f);
+                    }),
+                SwitchListTile(
+                    title: const Text('Hide Completed Tasks'),
+                    value: visibility?['hide_completed'] == true,
+                    onChanged: savingVisibility
+                        ? null
+                        : (v) => saveVisibility({'hide_completed': v})),
+                if (visibleTasks.isEmpty)
                   _emptyCard('Your assigned work will appear here.',
                       'Explore opportunities and apply to work that matches your skills.')
                 else
-                  ...ownAssignments.map((a) {
+                  ...visibleTasks.map((a) {
                     final item = findListing(a['listing']);
                     final jobSubmissions = submissions
                         .where(
@@ -2749,6 +3037,36 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(item?.title ?? 'Assignment #${a['id']}'),
+                                  conversation(a),
+                                  if (a['status'] == 'approved') ...[
+                                    ExpansionTile(
+                                        title: const Text('View Task Details'),
+                                        children: [
+                                          Text(a['terms_snapshot']
+                                                  ?['description'] ??
+                                              item?.description ??
+                                              '')
+                                        ]),
+                                    if (a['payment_status'] != 'not_due')
+                                      ExpansionTile(
+                                          title: const Text(
+                                              'View Payment Details'),
+                                          children: [
+                                            Text(
+                                                '$paymentStatus / ${a["terms_snapshot"]?["currency"] ?? "KES"} ${((a["worker_amount_minor"] ?? 0) / 100).toStringAsFixed(2)}')
+                                          ]),
+                                    TextButton(
+                                        onPressed: savingVisibility
+                                            ? null
+                                            : () => saveVisibility({
+                                                  'assignment': a['id'],
+                                                  'hidden': taskFilter !=
+                                                      'Hidden Tasks'
+                                                }),
+                                        child: Text(taskFilter == 'Hidden Tasks'
+                                            ? 'Restore Task'
+                                            : 'Hide Completed Task'))
+                                  ],
                                   Text(
                                       '${item?.company ?? 'Organization'} · ${a['status']}'),
                                   const SizedBox(height: 5),
@@ -2783,6 +3101,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                   ],
                                   if (a['work_mode'] == 'onsite')
                                     _attendanceLog(a),
+                                  if (a['work_mode'] == 'onsite' &&
+                                      ['active', 'revision']
+                                          .contains(a['status']) &&
+                                      a['terms_snapshot']?['latitude'] != null)
+                                    Directions(a, _location, _authorizedJson,
+                                        _loadWorkspace,
+                                        key: ValueKey(a['id'])),
                                   if (latest?['review'] != null)
                                     Text(
                                         '${latest!["review"]["quality_score"]}% / ${latest["review"]["feedback"]}'),
@@ -2858,7 +3183,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                     Align(
                                         alignment: Alignment.centerRight,
                                         child: TextButton.icon(
-                                            onPressed: () => setState(() {
+                                            onPressed: () => _navigate(() {
                                                   tab = 2;
                                                 }),
                                             icon: const Icon(Icons.open_in_new),
@@ -2951,7 +3276,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                       if (name == 'Post work') {
                                         _createWork();
                                       } else {
-                                        setState(() => employerSection = name);
+                                        _navigate(() => employerSection = name);
                                       }
                                     })))
                             .toList())),
@@ -3346,8 +3671,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 100)))
                 ] else ...[
                   _sectionTitle('Messages'),
-                  _emptyCard('Messaging is coming soon',
-                      'Worker conversations will appear here when messaging is available.')
+                  if (employerAssignments.isEmpty)
+                    const Text('No assigned work yet.'),
+                  for (final job in employerAssignments)
+                    if (job['worker'] != null) conversation(job)
                 ],
               ] else ...[
                 _sectionTitle('Earnings overview'),
@@ -3478,6 +3805,16 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       ('Support', Icons.headphones_outlined),
       ('Marketing', Icons.bar_chart_rounded)
     ];
+    if (restorePending && token != null && workspaceError != null) {
+      return Scaffold(
+          body: Center(
+              child: ElevatedButton(
+                  onPressed: _loadWorkspace,
+                  child: const Text('Retry workspace'))));
+    }
+    if (restorePending && (loading || token != null)) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     return Scaffold(
       appBar: AppBar(
           titleSpacing: 12,
@@ -3533,10 +3870,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
               TextButton(
                   onPressed: () {
                     if (tab == 0) {
-                      setState(() => tab = 1);
+                      _navigate(() => tab = 1);
                       _loadWorkspace();
                     } else {
-                      setState(() => tab = 0);
+                      _navigate(() => tab = 0);
                     }
                   },
                   child: Text(tab == 0 ? 'My work' : 'Explore')),
@@ -3675,7 +4012,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                     child: InkWell(
                                         borderRadius: BorderRadius.circular(8),
                                         onTap: () {
-                                          setState(() => search = item.$1);
+                                          _navigate(() {
+                                            search = item.$1;
+                                            searchController.text = search;
+                                          });
                                           final target =
                                               opportunitiesKey.currentContext;
                                           if (target != null)
@@ -3711,8 +4051,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               TextField(
+                                  controller: searchController,
                                   onChanged: (value) =>
-                                      setState(() => search = value),
+                                      _navigate(() => search = value),
                                   decoration: InputDecoration(
                                       hintText: 'Role, skill, or company',
                                       prefixIcon: const Icon(Icons.search),
@@ -3918,12 +4259,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     'Settings'
                   ];
                   openSettings = sections[value] == 'Settings';
-                  setState(() {
+                  _navigate(() {
                     tab = 1;
                     employerSection = sections[value];
                   });
                 } else {
-                  setState(() => tab = value + 1);
+                  _navigate(() => tab = value + 1);
                   openSettings = value == 4;
                 }
                 if (openSettings) {

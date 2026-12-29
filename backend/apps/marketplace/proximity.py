@@ -13,13 +13,17 @@ def coordinates(data):
     raise ValidationError("A valid current location is required.")
 
 
-def nearby(point, lat, lon):
+def distance_metres(point, lat, lon):
     if lat is None or lon is None:
-        return False
+        return float("inf")
     a, b = map(radians, point)
     c, d = radians(lat), radians(lon)
     h = sin((a-c)/2)**2 + cos(a)*cos(c)*sin((b-d)/2)**2
-    return 2 * 6371000 * asin(sqrt(min(1, h))) <= 500
+    return 2 * 6371000 * asin(sqrt(min(1, h)))
+
+
+def nearby(point, lat, lon):
+    return distance_metres(point, lat, lon) <= 500
 
 
 def require_nearby(data, listing):

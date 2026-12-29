@@ -19,7 +19,8 @@ def snapshot_listing_terms(listing, *, worker_devices=None):
         "access_mode": listing.access_mode,
         "work_mode": listing.work_mode,
         "location": listing.location,
-        **({"latitude": listing.latitude, "longitude": listing.longitude}
+        **({"latitude": listing.latitude, "longitude": listing.longitude,
+            "address": listing.address, "building": listing.building, "instructions": listing.instructions}
            if listing.work_mode == "onsite" else {}),
         "payment_model": listing.payment_model,
         "hourly_rate_minor": listing.hourly_rate_minor,

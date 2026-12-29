@@ -1,5 +1,8 @@
+import {SitePicker,type Site} from './Sites'
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowRight, ArrowUpRight, BarChart3, Brain, BriefcaseBusiness, Check, ChevronDown, CircleHelp, Clock3, Code2, Compass, Filter, Globe2, Headphones, Layers3, LayoutDashboard, LogOut, Menu, Palette, PenLine, Plus, Search, ShieldCheck, SlidersHorizontal, Sparkles, WalletCards, X, UserRound, Building2 } from 'lucide-react';
+import { authorizedFetch } from './authorizedFetch'
+import { destination, forgetRoute, navigateRoute, rememberRoute, sectionFor, useParam, useRoute } from './navigation'
 import Workspace from './Workspace';
 import Hyperlocal from './Hyperlocal';
 import {ThemeButton, setAppearance, type Appearance} from './theme';
@@ -8,7 +11,7 @@ import { startClientTelemetry } from './clientTelemetry';
 import { API } from './apiConfig';
 
 type DeviceRequirements = { mandatory:string[]; alternatives:string[][]; optional:string[] };
-type Listing = { id:number; title:string; description:string; requirements:string; task_guidelines:string; compensation_minor:number; per_worker_budget_minor:number|null; performance_bonus_budget_minor:number; payment_model:'hourly'|'fixed'; hourly_rate_minor:number|null; estimated_duration_hours:string|null; max_payable_hours:string|null; tracking_method:'active_time'|'agreed_duration'; allow_copy:boolean; allow_paste:boolean; max_applicants:number|null; required_workers:number; application_count:number; remaining_applicant_slots:number|null; device_requirements:DeviceRequirements; currency:string; access_mode:string; work_mode:string; location:string; deadline:string|null; status:string; close_reason:string; escrow_payment_mode:string|null; created_at:string; organization_name:string; category:number };
+type Listing = { id:number; title:string; description:string; requirements:string; task_guidelines:string; compensation_minor:number; per_worker_budget_minor:number|null; performance_bonus_budget_minor:number; payment_model:'hourly'|'fixed'; hourly_rate_minor:number|null; estimated_duration_hours:string|null; max_payable_hours:string|null; tracking_method:'active_time'|'agreed_duration'; allow_copy:boolean; allow_paste:boolean; max_applicants:number|null; required_workers:number; application_count:number; remaining_applicant_slots:number|null; device_requirements:DeviceRequirements; currency:string; access_mode:string; work_mode:string; location:string; distance_band_m?:number; deadline:string|null; status:string; close_reason:string; escrow_payment_mode:string|null; created_at:string; organization_name:string; category:number };
 type Category = { id:number; name:string; slug:string };
 type User = { preferences?: {theme: Appearance}; id:number; username:string; display_name:string; email:string; account_type:'worker'|'employer' };
 type Membership = { id:number; organization:number; organization_name:string; role:string; is_active:boolean };
@@ -28,12 +31,7 @@ function taskingIdFromPath() {
 async function api<T>(path:string, init:RequestInit = {}, token?:string|null):Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set('Content-Type','application/json');
-  if (token) headers.set('Authorization',`Bearer ${token}`);
-  let response = await fetch(`${API}${path}`,{...init,headers});
-  if(response.status===401&&token&&localStorage.getItem('dwp.refresh')){
-    const refreshed=await fetch(`${API}/auth/token/refresh/`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh:localStorage.getItem('dwp.refresh')})});
-    if(refreshed.ok){const pair=await refreshed.json() as {access:string;refresh?:string};localStorage.setItem('dwp.access',pair.access);if(pair.refresh)localStorage.setItem('dwp.refresh',pair.refresh);headers.set('Authorization',`Bearer ${pair.access}`);response=await fetch(`${API}${path}`,{...init,headers});}
-  }
+  const response = token ? await authorizedFetch(path, token, {...init, headers}) : await fetch(API+path,{...init,headers})
   if (!response.ok) { const body = await response.json().catch(()=>({detail:'Request failed'})); throw new Error(body.detail ?? Object.values(body).flat().join(' ')); }
   return response.status === 204 || response.status === 205 ? undefined as T : response.json();
 }
@@ -68,14 +66,14 @@ function App() {
     } catch(e) { setNearbyError((e as Error).message) }
     finally { setLocating(false) }
   }
-  const [listings,setListings] = useState<Listing[]>([]), [categories,setCategories] = useState<Category[]>([]), [query,setQuery] = useState(''), [category,setCategory] = useState('all'), [mode,setMode] = useState('all');
+  const [listings,setListings] = useState<Listing[]>([]), [categories,setCategories] = useState<Category[]>([]), [query,setQuery] = useParam('search'), [category,setCategory] = useParam('category','all'), [mode,setMode] = useParam('mode','all');
   const [token,setToken] = useState(localStorage.getItem('dwp.access')), [user,setUser] = useState<User|null>(null), [authOpen,setAuthOpen] = useState(false), [authMode,setAuthMode] = useState<'login'|'register'>('login');
   const [selected,setSelected] = useState<Listing|null>(null), [notice,setNotice] = useState(''), [loading,setLoading] = useState(true), [authBusy,setAuthBusy] = useState(false);
   const [postOpen,setPostOpen] = useState(false), [posting,setPosting] = useState(false), [company,setCompany] = useState(''), [jobTitle,setJobTitle] = useState(''), [jobDescription,setJobDescription] = useState(''), [jobRequirements,setJobRequirements] = useState(''), [jobBudget,setJobBudget] = useState(''), [fundingPhone,setFundingPhone] = useState(''), [jobCurrency,setJobCurrency] = useState('KES'), [jobCategory,setJobCategory] = useState(''), [jobAccess,setJobAccess] = useState('hybrid'), [jobMode,setJobMode] = useState('remote');
   const [jobGuidelines,setJobGuidelines] = useState(''), [paymentModel,setPaymentModel] = useState<'hourly'|'fixed'>('hourly'), [hourlyRate,setHourlyRate] = useState('500'), [estimatedHours,setEstimatedHours] = useState('2'), [maximumHours,setMaximumHours] = useState('8'), [bonusBudget,setBonusBudget] = useState('0'), [trackingMethod,setTrackingMethod] = useState<'active_time'|'agreed_duration'>('active_time'), [allowCopy,setAllowCopy] = useState(true), [allowPaste,setAllowPaste] = useState(true), [jobDeadline,setJobDeadline] = useState('');
   const [email,setEmail] = useState(''), [password,setPassword] = useState(''), [username,setUsername] = useState('');
   const [authRole,setAuthRole] = useState<'worker'|'employer'|null>(null), [workspaceRole,setWorkspaceRole] = useState<'worker'|'employer'>('worker');
-  const [page,setPage] = useState<'marketplace'|'workspace'>('marketplace');
+
   const [paymentMode,setPaymentMode] = useState<PaymentMode>('unknown');
   const [employerMemberships,setEmployerMemberships] = useState<Membership[]>([]), [selectedOrganizationId,setSelectedOrganizationId] = useState('new');
   const pendingFundingListingId = useRef<number|null>(null);
@@ -85,7 +83,7 @@ function App() {
   const [deviceModes,setDeviceModes] = useState<Record<string,string>>({});
   const [workerDeviceSelection,setWorkerDeviceSelection] = useState<string[]>([]);
   const [workspaceRefresh,setWorkspaceRefresh] = useState(0);
-  const [taskingAssignmentId,setTaskingAssignmentId] = useState<number|null>(taskingIdFromPath);
+
   const [mobileNavOpen,setMobileNavOpen] = useState(false);
   useEffect(() => {
     if (!token) {
@@ -96,10 +94,82 @@ function App() {
 
   useEffect(()=>{ Promise.all([api<Page<Listing>>('/listings/'),api<Page<Category>>('/categories/')]).then(([l,c])=>{setListings(l.results);setCategories(c.results)}).catch(e=>setNotice(e.message)).finally(()=>setLoading(false)); },[]);
   useEffect(()=>{api<{payment_mode:'mock'|'daraja'}>('/payment-mode/').then(config=>setPaymentMode(config.payment_mode)).catch(()=>setPaymentMode('unknown'));},[]);
-  useEffect(()=>{if(token) api<User>('/me/',{},token).then(current=>{setAppearance(current.preferences?.theme);setUser(current);setWorkspaceRole(current.account_type);setPage('workspace');if(current.account_type==='worker')void api<Page<WorkerApplication>>('/applications/',{},token).then(apps=>setAppliedListingIds(apps.results.map(application=>application.listing))).catch(()=>setAppliedListingIds([]));else setAppliedListingIds([])}).catch(()=>{localStorage.removeItem('dwp.access');localStorage.removeItem('dwp.refresh');setToken(null)})},[token]);
+  const route = useRoute()
+  const [authError, setAuthError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const protectedPath = /^\/(worker|employer)(\/|$)/.test(location.pathname)
+  const page = protectedPath && user ? 'workspace' : 'marketplace'
+  const taskingAssignmentId = taskingIdFromPath()
+  function setPage(next: 'workspace' | 'marketplace') {
+    if (next === 'marketplace') navigateRoute('/explore')
+    else if (user && !protectedPath) navigateRoute('/' + user.account_type + '/overview')
+  }
+  useEffect(() => {
+    const expired = () => {
+      setUser(null)
+      setToken(null)
+      setPostOpen(false)
+      setSelected(null)
+      setAuthMode('login')
+      setAuthOpen(true)
+    }
+    const switched = (event: StorageEvent) => {
+      if (event.key === 'dwp.access' && event.newValue !== event.oldValue) {
+        if (!event.newValue) expired()
+        else { setUser(null); setToken(event.newValue) }
+      }
+    }
+    window.addEventListener('dwp-expired', expired)
+    window.addEventListener('storage', switched)
+    return () => {
+      window.removeEventListener('dwp-expired', expired)
+      window.removeEventListener('storage', switched)
+    }
+  }, [])
+  useEffect(() => {
+    if (!token) {
+      if (protectedPath) {
+        setAuthRole(location.pathname.startsWith('/employer') ? 'employer' : 'worker')
+        setAuthOpen(true)
+      }
+      return
+    }
+    let active = true
+    setAuthError('')
+    api<User>('/me/', {}, token).then(current => {
+      if (!active) return
+      const role = current.account_type
+      const owner = role + ':' + current.id
+      const fallback = '/' + role + '/overview'
+      const target = destination(owner, fallback)
+      navigateRoute(target, true)
+      rememberRoute(owner)
+      setAppearance(current.preferences?.theme)
+      setWorkspaceRole(role)
+      setUser(current)
+      setAuthOpen(false)
+      if (role === 'worker') void api<Page<WorkerApplication>>('/applications/',{},token)
+        .then(apps => { if (active) setAppliedListingIds(apps.results.map(a=>a.listing)) })
+        .catch(()=>setAppliedListingIds([]))
+      else setAppliedListingIds([])
+    }).catch(() => {
+      if (active && localStorage.getItem('dwp.access')) setAuthError('Unable to load your account.')
+    })
+    return () => { active = false }
+  }, [token, retry])
+  React.useLayoutEffect(() => {
+    if (!user) return
+    const role = user.account_type
+    const owner = role + ':' + user.id
+    const allowed = sectionFor(role) || (role === 'worker' && taskingAssignmentId) ||
+      ['/', '/explore'].includes(location.pathname)
+    if (!allowed || (history.state?.owner && history.state.owner !== owner)) {
+      navigateRoute('/' + role + '/overview', true)
+    }
+    rememberRoute(owner)
+  }, [user, route])
   useEffect(()=>{if(!token)return;api<Page<Membership>>('/memberships/',{},token).then(page=>{const manageable=page.results.filter(item=>item.is_active&&['owner','manager'].includes(item.role));setEmployerMemberships(manageable);if(manageable.length)setSelectedOrganizationId(String(manageable[0].organization));}).catch(()=>setEmployerMemberships([]))},[token]);
   useEffect(()=>{if(!token||!user)return;return startClientTelemetry('0.1.0',payload=>api('/client-telemetry/',{method:'POST',body:JSON.stringify(payload)},token))},[token,user?.account_type]);
-  useEffect(()=>{const onPopState=()=>{const taskingId=taskingIdFromPath();setTaskingAssignmentId(taskingId);if(taskingId===null)setPage(localStorage.getItem('dwp.access')?'workspace':'marketplace')};window.addEventListener('popstate',onPopState);return()=>window.removeEventListener('popstate',onPopState)},[]);
   const visible = useMemo(()=>listings.filter(x=>x.status==='open'&&(category==='all'||String(x.category)===category)&&(mode==='all'||x.work_mode===mode)&&`${x.title} ${x.description} ${x.organization_name} ${x.location}`.toLowerCase().includes(query.toLowerCase())),[listings,category,mode,query]);
   const landingCategories=[{name:'AI & Data',icon:Brain},{name:'Development',icon:Code2},{name:'Design',icon:Palette},{name:'Writing',icon:PenLine},{name:'Support',icon:Headphones},{name:'Marketing',icon:BarChart3}];
   function chooseLandingCategory(name:string){const match=categories.find(c=>c.name.toLowerCase()===name.toLowerCase()||c.slug===name.toLowerCase().replace(/ /g,'-').replace('&','and'));setCategory(match?String(match.id):'all');setQuery(match?'':name);document.getElementById('opportunities')?.scrollIntoView({behavior:'smooth'});}
@@ -108,10 +178,13 @@ function App() {
     const selectedRole=authRole??'worker';
     if(authMode==='register') await api('/auth/register/',{method:'POST',body:JSON.stringify({username,email,password,display_name:username,account_type:selectedRole})});
     const pair = await api<{access:string;refresh:string}>(`/auth/${selectedRole}/token/`,{method:'POST',body:JSON.stringify({username:authMode==='register'?email:email,password})});
-    localStorage.setItem('dwp.access',pair.access);localStorage.setItem('dwp.refresh',pair.refresh);setWorkspaceRole(selectedRole);setToken(pair.access);setAuthOpen(false);setPage('workspace');setNotice('You are signed in.');
+    localStorage.setItem('dwp.access',pair.access);localStorage.setItem('dwp.refresh',pair.refresh);setWorkspaceRole(selectedRole);setToken(pair.access);setAuthOpen(false);if(location.pathname==='/explore')navigateRoute('/'+selectedRole+'/overview',true);setNotice('You are signed in.');
   } catch(e){setNotice(e instanceof Error?e.message:'Unable to sign in.')} finally{setAuthBusy(false)} }
   async function apply(item:Listing) { if(item.access_mode==='managed'){setNotice('This listing uses managed assignments. The employer will invite selected workers.');return} if(!token){setAuthMode('login');setAuthOpen(true);return} if(appliedListingIds.includes(item.id)){setNotice('You already applied for this opportunity.');return} if(!meetsDeviceRequirements(item.device_requirements,workerDeviceSelection)){setNotice('Select devices that meet every required equipment group before applying.');return} try { await api('/applications/',{method:'POST',body:JSON.stringify({listing:item.id,...(item.work_mode==='onsite'?await currentLocation():{}),proposal:'I am interested in this opportunity.',available_devices:workerDeviceSelection})},token);setAppliedListingIds(ids=>ids.includes(item.id)?ids:[...ids,item.id]);setNotice('Application sent. No payout number is needed to apply; live payment details are requested at work submission.');setSelected(null); } catch(e){setNotice(e instanceof Error?e.message:'Could not apply.')} }
+  const [site,confirmSite]=useState<Site|null>(null)
   async function createOpportunity(e:React.FormEvent){e.preventDefault();if(!token||postSubmitLock.current)return;postSubmitLock.current=true;setPosting(true);try{
+    if(jobMode==='onsite'&&!site)throw new Error('Confirm the worksite before posting.')
+
     let listingId=pendingFundingListingId.current;
     if(listingId===null){
       let organizationId=selectedOrganizationId==='new'?undefined:Number(selectedOrganizationId);
@@ -121,7 +194,7 @@ function App() {
       const hourlyRateMinor=Math.round(Number(hourlyRate)*(10**digits));
       const bonusBudgetMinor=Math.round(Number(bonusBudget||0)*(10**digits));
       const modes=Object.entries(deviceModes);const device_requirements:DeviceRequirements={mandatory:modes.filter(([,value])=>value==='mandatory').map(([id])=>id),alternatives:['alternative_1','alternative_2','alternative_3'].map(group=>modes.filter(([,value])=>value===group).map(([id])=>id)).filter(group=>group.length>0),optional:modes.filter(([,value])=>value==='optional').map(([id])=>id)};
-      const listing=await api<Listing>('/listings/',{method:'POST',body:JSON.stringify({organization:organizationId,category:Number(jobCategory),title:jobTitle,description:jobDescription,requirements:jobRequirements,task_guidelines:jobGuidelines,payment_model:paymentModel,compensation_minor:paymentModel==='fixed'?fixedBudgetMinor:undefined,hourly_rate_minor:paymentModel==='hourly'?hourlyRateMinor:null,estimated_duration_hours:estimatedHours,max_payable_hours:maximumHours,performance_bonus_budget_minor:bonusBudgetMinor,tracking_method:jobMode==='onsite'?'active_time':trackingMethod,allow_copy:allowCopy,allow_paste:allowPaste,max_applicants:Number(maxApplicants),required_workers:Number(requiredWorkers),device_requirements,currency:jobCurrency,access_mode:jobMode==='onsite'?'application':jobAccess,work_mode:jobMode,...(jobMode==='onsite'?await currentLocation():{}),location:'',deadline:jobDeadline?`${jobDeadline}T23:59:59Z`:null})},token);
+      const listing=await api<Listing>('/listings/',{method:'POST',body:JSON.stringify({organization:organizationId,category:Number(jobCategory),title:jobTitle,description:jobDescription,requirements:jobRequirements,task_guidelines:jobGuidelines,payment_model:paymentModel,compensation_minor:paymentModel==='fixed'?fixedBudgetMinor:undefined,hourly_rate_minor:paymentModel==='hourly'?hourlyRateMinor:null,estimated_duration_hours:estimatedHours,max_payable_hours:maximumHours,performance_bonus_budget_minor:bonusBudgetMinor,tracking_method:jobMode==='onsite'?'active_time':trackingMethod,allow_copy:allowCopy,allow_paste:allowPaste,max_applicants:Number(maxApplicants),required_workers:Number(requiredWorkers),device_requirements,currency:jobCurrency,access_mode:jobMode==='onsite'?'application':jobAccess,work_mode:jobMode,...(jobMode==='onsite'?{...site,site_confirmed:true}:{location:''}),deadline:jobDeadline?`${jobDeadline}T23:59:59Z`:null})},token);
       listingId=listing.id;pendingFundingListingId.current=listing.id;
     }
     const funding=await api<{detail:string;escrow_status:string}>(`/listings/${listingId}/fund/`,{method:'POST',body:JSON.stringify({phone_number:paymentMode==='daraja'?fundingPhone:''})},token);
@@ -159,18 +232,19 @@ function App() {
       <div className="post-permissions"><b>Clipboard permissions</b><label><input type="checkbox" checked={allowCopy} onChange={event=>setAllowCopy(event.target.checked)}/> Allow workers to copy task content</label><label><input type="checkbox" checked={allowPaste} onChange={event=>setAllowPaste(event.target.checked)}/> Allow workers to paste into response fields</label></div>
     </section>}
     <section className="post-form-section"><h3>Device and equipment requirements</h3><p>Workers declare equipment they have. Every mandatory device and one device from each alternative group is required.</p><div className="device-requirement-list">{deviceOptions.map(item=><label key={item.id}><span>{item.label}</span><select aria-label={`${item.label} requirement`} value={deviceModes[item.id]??'none'} onChange={event=>setDeviceModes(current=>({...current,[item.id]:event.target.value}))}><option value="none">Not required</option><option value="mandatory">Mandatory</option><option value="alternative_1">Alternative group 1</option><option value="alternative_2">Alternative group 2</option><option value="alternative_3">Alternative group 3</option><option value="optional">Optional</option></select></label>)}</div>{['alternative_1','alternative_2','alternative_3'].some(group=>Object.values(deviceModes).filter(value=>value===group).length===1)&&<small className="post-funding-retry">Each alternative group needs at least two devices.</small>}</section>
-    <section className="post-form-section"><h3>Work access</h3>{jobMode==='onsite' && <p>Post from the workplace. Your current location sets the 500 m application area. Hourly pay uses checked-in time.</p>}<div className="post-grid"><label>Worker access<select disabled={jobMode==='onsite'} value={jobMode==='onsite'?'application':jobAccess} onChange={event=>setJobAccess(event.target.value)}><option value="hybrid">Applications + managed assignment</option><option value="application">Applications</option><option value="managed">Managed assignment</option></select></label><label>Work mode<select value={jobMode} onChange={event=>setJobMode(event.target.value)}><option value="remote">Remote</option><option value="onsite">On-site</option><option value="hybrid">Hybrid</option></select></label></div>
+    <section className="post-form-section"><h3>Work access</h3>{jobMode==='onsite' && <SitePicker token={token!} confirm={confirmSite}/>}<div className="post-grid"><label>Worker access<select disabled={jobMode==='onsite'} value={jobMode==='onsite'?'application':jobAccess} onChange={event=>setJobAccess(event.target.value)}><option value="hybrid">Applications + managed assignment</option><option value="application">Applications</option><option value="managed">Managed assignment</option></select></label><label>Work mode<select value={jobMode} onChange={event=>setJobMode(event.target.value)}><option value="remote">Remote</option><option value="onsite">On-site</option><option value="hybrid">Hybrid</option></select></label></div>
       {paymentMode==='daraja'&&<label>Employer M-Pesa number<input required type="tel" value={fundingPhone} onChange={event=>setFundingPhone(event.target.value)} placeholder="0712345678"/><small>Fund the full budget before DWP admin review.</small></label>}{paymentMode==='mock'&&<p className="optional-note">Mock escrow reserves the full budget. No payment is sent; DWP admin review is next.</p>}{paymentMode==='unknown'&&<p className="optional-note">Checking payment setup. No funding request can be sent until setup is confirmed.</p>}
     </section>
     {pendingFundingListingId.current!==null&&<p className="post-funding-retry">This work post is already saved. Retrying below will reuse its funding record.</p>}
     {!postTermsValid&&<p className="post-funding-retry">Enter positive durations with the estimate no greater than maximum payable hours. KES funding must be at least KES 4 and a whole shilling amount.</p>}
     <button className="primary-button auth-submit" disabled={posting||paymentMode==='unknown'||!postTermsValid}>{posting?(paymentMode==='mock'?'Recording mock escrow…':'Starting funding…'):(pendingFundingListingId.current!==null?'Retry funding for saved work':paymentMode==='mock'?'Reserve mock budget & submit':'Fund & submit for admin review')} <ArrowRight size={16}/></button>
   </form>}
-  function signOut(){const refresh=localStorage.getItem('dwp.refresh');if(refresh)void api('/auth/token/blacklist/',{method:'POST',body:JSON.stringify({refresh})},token).catch(()=>undefined);localStorage.removeItem('dwp.access');localStorage.removeItem('dwp.refresh');setToken(null);setUser(null)}
-  function openTasking(id:number){window.history.pushState({},'',`/worker/tasking/${id}`);setTaskingAssignmentId(id)}
-  function exitTasking(){window.history.replaceState({},'','/');setTaskingAssignmentId(null);setPage('workspace');setWorkspaceRefresh(value=>value+1)}
-  if(taskingAssignmentId!==null&&token&&user?.account_type==='worker')return <TaskingWorkspacePage key={taskingAssignmentId} assignmentId={taskingAssignmentId} token={token} onExit={exitTasking} onNotice={setNotice}/>;
-  if(taskingAssignmentId!==null&&token&&user?.account_type==='employer')return <main className="tasking-page"><section className="tasking-card tasking-error"><h1>Worker workspace only</h1><p>This tasking route is available to the assigned worker account.</p><button className="tasking-primary" onClick={exitTasking}>Return to employer workspace</button></section></main>;
+  function signOut(){forgetRoute();history.replaceState(null,'','/');setPostOpen(false);setEmployerMemberships([]);setSelectedOrganizationId('new');const refresh=localStorage.getItem('dwp.refresh');if(refresh)void api('/auth/token/blacklist/',{method:'POST',body:JSON.stringify({refresh})}).catch(()=>undefined);localStorage.removeItem('dwp.access');localStorage.removeItem('dwp.refresh');setToken(null);setUser(null)}
+  function openTasking(id:number){navigateRoute('/worker/tasking/'+id)}
+  function exitTasking(){navigateRoute('/worker/my-tasks',true);setWorkspaceRefresh(value=>value+1)}
+  if(token && !user) return <main className="loading">{authError ? <button onClick={()=>setRetry(v=>v+1)}>{authError} Retry</button> : 'Loading account...'}</main>
+  if(user && history.state?.owner && history.state.owner !== user.account_type+':'+user.id) return null
+  if(taskingAssignmentId && token && user?.account_type==='worker')return <TaskingWorkspacePage key={taskingAssignmentId} accountId={user.id} assignmentId={taskingAssignmentId} token={token} onExit={exitTasking} onNotice={setNotice}/>
   const hyperlocal = <Hyperlocal employer={user?.account_type==='employer'} onFind={nearby}
     onPost={() => {setJobMode('onsite');setPage('workspace');setPostOpen(true)}}/>
   if(page==='workspace') return token ? <><Workspace hyperlocal={hyperlocal} key={workspaceRefresh} token={token} user={user} initialRole={workspaceRole} onBack={()=>setPage('marketplace')} onPost={()=>workspaceRole==='employer'?setPostOpen(true):setNotice('Sign in with an employer account to post work.')} onLogout={signOut} onOpenTasking={openTasking} onNotice={setNotice}/>{notice&&<div className="toast"><span><Check size={15}/></span>{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}><X size={15}/></button></div>}{postOpen&&<div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setPostOpen(false)}><div className="modal post-modal"><button className="modal-close" aria-label="Close" onClick={()=>setPostOpen(false)}><X/></button><div className="eyebrow dark"><span/> START A PROJECT</div><h2>Post new work</h2><p>{paymentMode==='mock'?'Mock escrow reserves the full budget in the ledger. No payment is sent; DWP admin review is next.':'Fund the full budget first. DWP admin reviews funded work before it appears to workers.'}</p>{postForm()}</div></div>}</> : <div className="workspace-empty"><h2>Sign in to open your workspace</h2><button className="primary-button" onClick={()=>{setPage('marketplace');setAuthMode('login');setAuthRole(null);setAuthOpen(true)}}>Sign in</button></div>;
@@ -198,7 +272,7 @@ function App() {
     </main>
     {notice&&<div className="toast"><span><Check size={15}/></span>{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}><X size={15}/></button></div>}
     {authOpen&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget){setAuthOpen(false);setAuthRole(null)}}}><div className="modal auth-modal auth-role-modal"><button className="modal-close" aria-label="Close" onClick={()=>{setAuthOpen(false);setAuthRole(null)}}><X/></button><div className="modal-brand"><img className="dwp-brand-mark" src="/dwp-mark.png" alt=""/><span><b>DWP</b><small>Digital Work Platform</small></span></div><div className="auth-mode-tabs"><button className={authMode==='login'?'active':''} onClick={()=>{setAuthMode('login');setAuthRole(null)}}>Log in</button><button className={authMode==='register'?'active':''} onClick={()=>{setAuthMode('register');setAuthRole(null)}}>Sign up</button></div><div className="eyebrow dark"><span/> YOUR NEXT CHAPTER</div><h2>{authMode==='login'?'Welcome back!':'Join us today'}</h2><p>{authRole ? (authMode==='login'?'Log in':'Register')+` as ${authRole==='worker'?'Jobseeker / Worker':'Employer'}.` : authMode==='login'?'Choose how you want to log in.':'Choose your account type.'}</p>{!authRole ? <div className="auth-role-options"><button onClick={()=>setAuthRole('worker')}><span><UserRound/></span><b>{authMode==='login'?'Log in':'Register'} as Jobseeker / Worker</b><small>Find opportunities, complete tasks and earn money.</small><ArrowRight/></button><button onClick={()=>setAuthRole('employer')}><span><Building2/></span><b>{authMode==='login'?'Log in':'Register'} as Employer</b><small>Hire skilled talent, publish jobs and manage your workforce.</small><ArrowRight/></button></div> : <><button className="auth-role-back" onClick={()=>setAuthRole(null)}>‹ Choose a different account type</button><form onSubmit={authenticate}>{authMode==='register'&&<label>Your name<input required value={username} onChange={e=>setUsername(e.target.value)} placeholder="How should we call you?"/></label>}<label>{authMode==='login'?'Email or username':'Email address'}<input required type={authMode==='login'?'text':'email'} value={email} onChange={e=>setEmail(e.target.value)} placeholder={authMode==='login'?'you@example.com or username':'you@example.com'}/></label><label>Password<input required minLength={10} type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 10 characters"/></label><button className="primary-button auth-submit" disabled={authBusy}>{authBusy?'Please wait…':authMode==='login'?'Log in':'Create account'} <ArrowRight size={16}/></button></form></>}<div className="auth-legal">By continuing, you agree to our <u>Terms</u> and <u>Privacy Policy</u>.</div></div></div>}
-    {selected&&<div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setSelected(null)}><div className="modal detail-modal"><button className="modal-close" aria-label="Close" onClick={()=>setSelected(null)}><X/></button><span className="work-type type-remote">{selected.work_mode==='remote'?'↗ Remote':selected.work_mode}</span><div className="company-line detail-company"><div className="company-mark mark-1">{selected.organization_name.slice(0,1).toUpperCase()}</div><span>{selected.organization_name}</span><span className="verified"><ShieldCheck size={14}/></span></div><h2>{selected.title}</h2><div className="detail-pay"><b>{listingPay(selected)}</b><span>{selected.payment_model==='hourly'?'hourly rate · per-worker funded cap':'fixed price per worker'}</span></div><div className="detail-info">{selected.location&&<span><Globe2 size={15}/>{selected.location}</span>}<span><Clock3 size={15}/>{selected.deadline?new Date(selected.deadline).toLocaleDateString():'Flexible deadline'}</span><span><BriefcaseBusiness size={15}/>{selected.required_workers} worker{selected.required_workers===1?'':'s'} requested</span><span>{selected.application_count} / {selected.max_applicants??'∞'} applications</span></div><h4>About this opportunity</h4><p className="detail-copy">{selected.description}</p>{selected.requirements&&<><h4>What you’ll bring</h4><p className="detail-copy">{selected.requirements}</p></>}{deviceRequirementSummary(selected.device_requirements).length>0&&<section className="worker-device-check"><h4>Device compatibility</h4><p>Declare the equipment you have. Device ownership is not automatically detected.</p>{deviceOptions.map(device=><label key={device.id}><input type="checkbox" checked={workerDeviceSelection.includes(device.id)} onChange={event=>setWorkerDeviceSelection(current=>event.target.checked?[...current,device.id]:current.filter(id=>id!==device.id))}/>{device.label}{normalizeDeviceRequirements(selected.device_requirements).mandatory.includes(device.id)&&<b>Required</b>}</label>)}{deviceRequirementSummary(selected.device_requirements).map(requirement=><small key={requirement}>{requirement}</small>)}<div className={meetsDeviceRequirements(selected.device_requirements,workerDeviceSelection)?'device-eligibility-ok':'device-eligibility-missing'}>{meetsDeviceRequirements(selected.device_requirements,workerDeviceSelection)?'Your selected equipment meets these requirements.':'Select all mandatory devices and one item from each alternative group to apply.'}</div></section>}<div className="detail-actions"><button className="primary-button" disabled={appliedListingIds.includes(selected.id)||selected.remaining_applicant_slots===0} onClick={()=>apply(selected)}>{selected.access_mode==='managed'?'View assignment':appliedListingIds.includes(selected.id)?'Applied':selected.remaining_applicant_slots===0?'Applications full':'Apply for this work'} <ArrowRight size={16}/></button><button className="secondary-button" onClick={()=>setNotice('Sign in to save opportunities.')}>Save for later <Plus size={15}/></button></div></div></div>}
+    {selected&&<div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setSelected(null)}><div className="modal detail-modal"><button className="modal-close" aria-label="Close" onClick={()=>setSelected(null)}><X/></button><span className="work-type type-remote">{selected.work_mode==='remote'?'↗ Remote':selected.work_mode}</span><div className="company-line detail-company"><div className="company-mark mark-1">{selected.organization_name.slice(0,1).toUpperCase()}</div><span>{selected.organization_name}</span><span className="verified"><ShieldCheck size={14}/></span></div><h2>{selected.title}</h2><div className="detail-pay"><b>{listingPay(selected)}</b><span>{selected.payment_model==='hourly'?'hourly rate · per-worker funded cap':'fixed price per worker'}</span></div><div className="detail-info">{selected.distance_band_m && <span>Within {selected.distance_band_m} m / about {Math.ceil(selected.distance_band_m/75)} min walking (straight-line estimate)</span>}{selected.location&&<span><Globe2 size={15}/>{selected.location}</span>}<span><Clock3 size={15}/>{selected.deadline?new Date(selected.deadline).toLocaleDateString():'Flexible deadline'}</span><span><BriefcaseBusiness size={15}/>{selected.required_workers} worker{selected.required_workers===1?'':'s'} requested</span><span>{selected.application_count} / {selected.max_applicants??'∞'} applications</span></div><h4>About this opportunity</h4><p className="detail-copy">{selected.description}</p>{selected.requirements&&<><h4>What you’ll bring</h4><p className="detail-copy">{selected.requirements}</p></>}{deviceRequirementSummary(selected.device_requirements).length>0&&<section className="worker-device-check"><h4>Device compatibility</h4><p>Declare the equipment you have. Device ownership is not automatically detected.</p>{deviceOptions.map(device=><label key={device.id}><input type="checkbox" checked={workerDeviceSelection.includes(device.id)} onChange={event=>setWorkerDeviceSelection(current=>event.target.checked?[...current,device.id]:current.filter(id=>id!==device.id))}/>{device.label}{normalizeDeviceRequirements(selected.device_requirements).mandatory.includes(device.id)&&<b>Required</b>}</label>)}{deviceRequirementSummary(selected.device_requirements).map(requirement=><small key={requirement}>{requirement}</small>)}<div className={meetsDeviceRequirements(selected.device_requirements,workerDeviceSelection)?'device-eligibility-ok':'device-eligibility-missing'}>{meetsDeviceRequirements(selected.device_requirements,workerDeviceSelection)?'Your selected equipment meets these requirements.':'Select all mandatory devices and one item from each alternative group to apply.'}</div></section>}<div className="detail-actions"><button className="primary-button" disabled={appliedListingIds.includes(selected.id)||selected.remaining_applicant_slots===0} onClick={()=>apply(selected)}>{selected.access_mode==='managed'?'View assignment':appliedListingIds.includes(selected.id)?'Applied':selected.remaining_applicant_slots===0?'Applications full':'Apply for this work'} <ArrowRight size={16}/></button><button className="secondary-button" onClick={()=>setNotice('Sign in to save opportunities.')}>Save for later <Plus size={15}/></button></div></div></div>}
     {postOpen&&<div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setPostOpen(false)}><div className="modal post-modal"><button className="modal-close" aria-label="Close" onClick={()=>setPostOpen(false)}><X/></button><div className="eyebrow dark"><span/> EMPLOYER WORKSPACE</div><h2>Post an opportunity</h2><p>Set clear terms so the right people can find your work.</p>{postForm()}</div></div>}
   </div>;
 }

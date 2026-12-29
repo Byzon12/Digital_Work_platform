@@ -16,32 +16,13 @@ const emptyDraft: TaskDraft = { response: '', annotation_label: '', annotation_n
 
 import {ThemeButton} from './theme'
 
-async function authorizedFetch(path: string, token: string, init: RequestInit = {}) {
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${localStorage.getItem('dwp.access') || token}`);
-  let response = await fetch(`${API}${path}`, { ...init, headers });
-  if (response.status === 401) {
-    const refreshToken = localStorage.getItem('dwp.refresh');
-    if (refreshToken) {
-      const refreshed = await fetch(`${API}/auth/token/refresh/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh: refreshToken }) });
-      if (refreshed.ok) {
-        const pair = await refreshed.json() as { access: string; refresh?: string };
-        localStorage.setItem('dwp.access', pair.access);
-        if (pair.refresh) localStorage.setItem('dwp.refresh', pair.refresh);
-        headers.set('Authorization', `Bearer ${pair.access}`);
-        response = await fetch(`${API}${path}`, { ...init, headers });
-      }
-    }
-  }
-  return response;
-}
-
+import {authorizedFetch} from './authorizedFetch'
 async function request<T>(path: string, token: string, method = 'GET', body?: object): Promise<T> {
   const response = await authorizedFetch(path, token, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
     const detail = result.detail ?? result.message ?? `${response.status} ${response.statusText}`;
-    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    throw Object.assign(new Error(typeof detail === 'string' ? detail : JSON.stringify(detail)), {status: response.status});
   }
   return response.json() as Promise<T>;
 }
@@ -98,7 +79,7 @@ function TaskContent({ text }: { text: string }) {
   })}</div>;
 }
 
-export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNotice }: { assignmentId: number; token: string; onExit: () => void; onNotice: (message: string) => void }) {
+export default function TaskingWorkspacePage({ accountId, assignmentId, token, onExit, onNotice }: { accountId:number; assignmentId: number; token: string; onExit: () => void; onNotice: (message: string) => void }) {
   const [data, setData] = useState<TaskingData | null>(null);
   const [draft, setDraft] = useState<TaskDraft>(emptyDraft);
   const [loaded, setLoaded] = useState(false);
@@ -118,8 +99,10 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
   const saveTimer = useRef<number | null>(null);
   const alive = useRef(true);
   const mode = useMemo(() => taskMode(data?.listing.category_slug ?? ''), [data?.listing.category_slug]);
-  const sessionStorageKey = `dwp.tasking.session.${assignmentId}`;
+  const sessionStorageKey = `dwp.tasking.session.${accountId}.${assignmentId}`;
 
+  const draftKey = 'dwp.tasking.draft.'+accountId+'.'+assignmentId
+  const dirty = useRef(false)
   const load = useCallback(async () => {
     setBusy('load');
     setError('');
@@ -127,16 +110,28 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
       const result = await request<TaskingData>(`/assignments/${assignmentId}/tasking/`, token);
       if (!alive.current) return;
       setData(result);
-      setDraft({ ...emptyDraft, ...result.workspace.draft, attachment_ids: result.workspace.draft.attachment_ids ?? [] });
+      const serverDraft = { ...emptyDraft, ...result.workspace.draft, attachment_ids: result.workspace.draft.attachment_ids ?? [] }
+      let pending: TaskDraft | null = null
+      if (result.workspace.consent_status === 'accepted' && ['active','revision'].includes(result.assignment.status)) {
+        try { pending = JSON.parse(sessionStorage.getItem(draftKey) ?? 'null') }
+        catch { sessionStorage.removeItem(draftKey) }
+      } else sessionStorage.removeItem(draftKey)
+      dirty.current = !!pending
+      setDraft(pending ?? serverDraft)
       setPayoutPhone(result.assignment.payout_phone ?? '');
       setActiveDisplay(result.workspace.active_time_seconds);
       setLoaded(true);
     } catch (reason) {
+      if (alive.current && reason instanceof Error && 'status' in reason && (reason.status === 403 || reason.status === 404)) {
+        onNotice('This assignment is no longer available to your account.');
+        onExit();
+        return;
+      }
       if (alive.current) setError(reason instanceof Error ? reason.message : 'Task details could not be loaded.');
     } finally {
       if (alive.current) setBusy('');
     }
-  }, [assignmentId, token]);
+  }, [assignmentId, token, draftKey]);
 
   useEffect(() => {
     alive.current = true;
@@ -151,6 +146,7 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
     activitySeconds.current += previous === null || gap > 2 ? 1 : Math.max(0, gap);
     lastActivityAt.current = now;
     activityPending.current = true;
+    dirty.current = true;
     setDraft(current => ({ ...current, [key]: value }));
   }, []);
 
@@ -163,16 +159,24 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
   };
 
   useEffect(() => {
-    if (!loaded || !data || data.workspace.consent_status !== 'accepted' || !['active', 'revision'].includes(data.assignment.status)) return;
+    if (!dirty.current || !loaded || !data || data.workspace.consent_status !== 'accepted' || !['active', 'revision'].includes(data.assignment.status)) return;
+    const serialized = JSON.stringify(draft)
+    try { sessionStorage.setItem(draftKey, serialized) } catch { /* The API still saves the draft. */ }
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
     setSaveLabel('Saving draft…');
     saveTimer.current = window.setTimeout(() => {
       void request<{ saved: boolean }>(`/assignments/${assignmentId}/tasking/draft/`, token, 'PATCH', { draft })
-        .then(() => { if (alive.current) setSaveLabel('Draft saved'); })
+        .then(() => {
+          if (sessionStorage.getItem(draftKey) === serialized) {
+            sessionStorage.removeItem(draftKey)
+            dirty.current = false
+            if (alive.current) setSaveLabel('Draft saved')
+          }
+        })
         .catch(reason => { if (alive.current) { setSaveLabel('Draft not saved'); setError(reason instanceof Error ? reason.message : 'Draft could not be saved.'); } });
     }, 800);
     return () => { if (saveTimer.current) window.clearTimeout(saveTimer.current); };
-  }, [assignmentId, data, draft, loaded, token]);
+  }, [assignmentId, data?.workspace.consent_status, data?.assignment.status, draft, draftKey, loaded, token]);
 
   const startSession = useCallback(async (action: 'start' | 'resume') => {
     setError('');
@@ -295,6 +299,7 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
       }
       lastActivityAt.current = Date.now();
       activityPending.current = true;
+      dirty.current = true;
       setDraft(current => ({ ...current, attachment_ids: current.attachment_ids.includes(attachment.id) ? current.attachment_ids : [...current.attachment_ids, attachment.id] }));
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'File upload failed.'); }
     finally { setBusy(''); }
@@ -346,6 +351,7 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
         attachment_ids: draft.attachment_ids,
       });
       sessionRef.current = null;
+      sessionStorage.removeItem(draftKey);
       sessionStorage.removeItem(sessionStorageKey);
       onNotice('Work submitted for employer review.');
       onExit();
@@ -360,6 +366,7 @@ export default function TaskingWorkspacePage({ assignmentId, token, onExit, onNo
     try {
       await request(`/assignments/${assignmentId}/tasking/return/`, token, 'POST', { reason: declineReason.trim() });
       sessionRef.current = null;
+      sessionStorage.removeItem(draftKey);
       sessionStorage.removeItem(sessionStorageKey);
       onNotice('Task returned to the employer with your reason.');
       onExit();

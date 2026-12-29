@@ -1364,6 +1364,15 @@ class AdminTaskListView(generics.ListAPIView):
         return Response({"results": list(Assignment.objects.select_related("listing", "worker").order_by("-updated_at").values("id", "status", "updated_at", "listing__title", "worker__display_name")[:100])})
 
 
+class AdminDisputeListView(AdminTaskListView):
+    permission_resource = "disputes"
+
+    def get(self, request):
+        rows = Assignment.objects.filter(status=Assignment.Status.DISPUTED).order_by("-updated_at")
+        return Response({"results": list(rows.values("id", "status", "updated_at", "listing__title",
+                                                    "worker__display_name")[:100])})
+
+
 class AdminDashboardAuditView(APIView):
     permission_resource = "dashboard"
     permission_action = "view"

@@ -64,6 +64,8 @@ function money(minor: number, currency: string) {
   return new Intl.NumberFormat('en', { style: 'currency', currency }).format(minor / (10 ** decimals));
 }
 
+import {slug, updateQuery, useParam} from './navigation'
+
 export default function AccountManagementPage({
   token, role, filter = 'all', canEdit, canExport, canVerify, canSecurityView, canSecurityManage,
   canDelete, canViewOrganizations, canManageOrganizations, canVerifyOrganizations, setError,
@@ -73,7 +75,9 @@ export default function AccountManagementPage({
   canViewOrganizations: boolean; canManageOrganizations: boolean; canVerifyOrganizations: boolean;
   setError: (message: string) => void;
 }) {
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selected] = useParam('account')
+  const selectedId = filter !== 'organizations' && /^[1-9]\d*$/.test(selected) && Number.isSafeInteger(Number(selected)) ? Number(selected) : null
+  const setSelectedId = (id:number|null) => updateQuery({account:id ? String(id) : null,tab:null},false)
   const [detailKey, setDetailKey] = useState(0);
   const title = role === 'worker' ? 'Workers' : 'Employers';
   const organizationView = role === 'employer' && filter === 'organizations';
@@ -95,7 +99,7 @@ function AccountDirectory({ token, role, filter, canEdit, canVerify, canSecurity
   token: string; role: Role; filter: string; canEdit: boolean; canVerify: boolean; canSecurityManage: boolean;
   canDelete: boolean; canExport: boolean; setSelectedId: (id: number) => void; setError: (message: string) => void;
 }) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useParam('search');
   const query = useMemo(() => {
     const params = new URLSearchParams({ role, search });
     if (filter === 'active') params.set('active', 'true');
@@ -149,7 +153,8 @@ function AccountDetailPage({ token, id, role, title, canEdit, canVerify, canSecu
   onBack: () => void;
 }) {
   const { data, loading, error, setData } = useRequest<Detail>(token, `/users/${id}/`);
-  const [tab, setTab] = useState('Overview');
+  const [requested, selectTab] = useParam('tab','overview',true)
+  const setTab = (name:string) => selectTab(slug(name))
   const [saving, setSaving] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [form, setForm] = useState({ first_name: '', last_name: '', display_name: '', email: '', phone_number: '', reason: '' });
@@ -163,6 +168,8 @@ function AccountDetailPage({ token, id, role, title, canEdit, canVerify, canSecu
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Profile update failed.'); }
     finally { setSaving(false); }
   }
+  const tab = tabs.find(name=>slug(name)===requested) ?? 'Overview'
+  if (error || (account && account.account_type !== role)) return <div className="page-content"><button className="account-back" onClick={onBack}>Back to {title}</button> Account unavailable.</div>
   if (loading || !account) return <div className="page-content"><button className="account-back" onClick={onBack}><ArrowLeft size={15}/> Back to {title}</button><div className="loading-card">Loading account details…</div></div>;
   return <div className="page-content account-management-page">
     <button className="account-back" onClick={onBack}><ArrowLeft size={15}/> Back to {title}</button>
@@ -226,7 +233,7 @@ function AccountControls({ token, account, eligibility, canDelete, canSecurityMa
 }
 
 function OrganizationDirectory({ token, filter, canExport, canManage, canVerify, setError }: { token: string; filter: string; canExport: boolean; canManage: boolean; canVerify: boolean; setError: (message: string) => void }) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useParam('search');
   const query = useMemo(() => `/organizations/?search=${encodeURIComponent(search)}${filter === 'pending-verification' ? '&verified=false' : filter === 'active' ? '&verified=true' : ''}`, [filter, search]);
   const { data, loading, error } = useRequest<Page<Organization>>(token, query);
   useEffect(() => { if (error) setError(error); }, [error, setError]);

@@ -39,12 +39,16 @@ function bytes(value: number | null) {
 }
 function timestamp(value: string) { return new Date(value).toLocaleString(); }
 
+import {slug, useParam} from './navigation'
+
 export default function SystemOperations({ token, role = 'super_admin', permissions = [], defaultTab = 'Overview' }: { token: string; role?: string; permissions?: string[]; defaultTab?: Tab }) {
   const [data, setData] = useState<Operations | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<Tab>(defaultTab);
+  const [name, changeTab] = useParam('tab',slug(defaultTab),true)
+  const tab = tabs.find(item => slug(item)===name) ?? defaultTab
+  const setTab = (value:Tab) => changeTab(slug(value))
   const can = (key: string) => permissions.includes(key);
   const visibleTabs = tabs.filter(item => item === 'Overview'
     ? can('system_health.view')
@@ -191,7 +195,7 @@ type RoleChange = { id: number; target_name: string; target_email: string; reque
 
 export function RoleManagementPage({ token, currentAdminId }: { token: string; currentAdminId: number }) {
   const [accounts, setAccounts] = useState<IamAccount[]>([]);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useParam('search');
   const [drafts, setDrafts] = useState<Record<number, IamRole | 'unassigned_admin'>>({});
   const [selected, setSelected] = useState<IamAccount | null>(null);
   const [reason, setReason] = useState('');
@@ -199,7 +203,8 @@ export function RoleManagementPage({ token, currentAdminId }: { token: string; c
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [selectedRole, setSelectedRole] = useState('support_admin');
+  const [requestedRole, setSelectedRole] = useParam('role','support_admin',true)
+  const selectedRole = Object.hasOwn(roleLabels,requestedRole) ? requestedRole : 'support_admin'
   const [matrix, setMatrix] = useState<PermissionMatrix | null>(null);
   const [permissionDraft, setPermissionDraft] = useState<Record<string, boolean>>({});
   const [permissionReason, setPermissionReason] = useState('');

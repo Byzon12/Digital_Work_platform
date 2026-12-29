@@ -8,10 +8,18 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:digital_work_platform/main.dart';
 
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 void main() {
-  testWidgets('DWP mobile app opens its marketplace shell', (WidgetTester tester) async {
-    await tester.pumpWidget(const DigitalWorkPlatformApp());
-    await tester.pump(const Duration(milliseconds: 100));
+  testWidgets('DWP mobile app opens its marketplace shell',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await http.runWithClient(() async {
+      await tester.pumpWidget(const DigitalWorkPlatformApp());
+      await tester.pumpAndSettle();
+    }, () => MockClient((_) async => http.Response('{\"results\":[]}', 200)));
 
     expect(find.text('DWP'), findsOneWidget);
     expect(find.text('Digital Work Platform'), findsOneWidget);
